@@ -1,4 +1,4 @@
-# E7 Shop Reroller — KDE Plasma Wayland
+# E7 Shop Reroller
 
 ![E7 Shop Reroller running on KDE Plasma Wayland](assets/showcase.gif)
 
@@ -12,9 +12,9 @@ account at risk; review those terms before deciding whether to use the app.
 
 ## Platform compatibility
 
-E7 Shop Reroller is a **Linux application designed for KDE Plasma on Wayland**,
-not an Arch-specific application. Its Python runtime uses KDE/KWin interfaces,
-`kdotool`, `ydotool`, Spectacle, and optionally PipeWire.
+The published package targets **KDE Plasma on Wayland**. The Windows 11 x64
+preview builds from source and uses the native Epic Seven PC client in
+windowed mode. Real-game verification on Windows is pending.
 
 - **Tested:** Arch Linux with KDE Plasma Wayland and the PC edition of E7
   through Steam/Proton, at 1280×720 and approximately 1008×567 game content.
@@ -29,6 +29,27 @@ not an Arch-specific application. Its Python runtime uses KDE/KWin interfaces,
   decorations are unsupported (including 800×480).
 
 Supervise all live runs. GNOME Wayland and X11 are not supported.
+
+## Windows 11 preview
+
+1. Download the Windows ZIP from the pull request's **Windows preview** check.
+   Extract the ZIP and launch `E7-Shop-Reroller.exe` from the extracted folder.
+   Keep the whole folder together.
+2. Open the Secret Shop at the top of the list. Use a 16:9 game window with at
+   least 960×540 client pixels, entirely on one monitor.
+3. Run **Window setup & calibration… → Test Window Setup** and switch to
+   Epic Seven within 10 seconds. Keep the game in front, with overlays closed.
+4. Run **Test scan (read-only)** and switch back to Epic Seven. Check the log
+   and annotated screenshot for the expected offers. An empty list can be valid
+   if the selected items are absent from the top half.
+5. For a supervised live run, set a spending limit and use **Start run**.
+   Switch to Epic Seven again. Hold **Esc** to stop. If you resume a paused
+   session from the app, switch back to Epic Seven when prompted.
+
+Windows measures the game's current client area in physical pixels. The test
+leaves the game window in place. Covering, moving, minimizing, resizing, or
+switching away from the game prevents further automation until the applicable
+window checks pass. Launch both programs as your standard user.
 
 ## Download & Install (Arch Linux package)
 
@@ -125,8 +146,9 @@ application.
 4. Use **Test scan (read-only)** to check detection without mouse input.
 5. Select **Start run**, read the spending confirmation, and supervise the game.
 
-The app activates, sizes and positions the game window before running. It
-scans upper and lower items, buys selected rows, then refreshes for 3 Skystones.
+On KDE the app activates, sizes and positions the game window before running.
+A live session scans upper and lower items, buys selected rows, then refreshes
+for 3 Skystones.
 The final refreshed shop **is scanned**: 10 paid refreshes review 11 shops.
 
 Purchase verification requires the row availability area to change and its
@@ -144,14 +166,14 @@ Hover over a **?** next to a setting for help.
 | Match threshold (`0.70`) | Minimum image-match confidence. Lower values risk false positives; higher values can miss items. |
 | Input delay (`0.35 s`) | Wait after each click; supported `0.20–10 s`. The minimum `0.20 s` has been tested. |
 | Dialog-change score (`8.0`) | Required visual difference to recognize a Buy/Refresh dialog transition. |
-| Continuous capture | Checked uses a PipeWire window stream (fast); unchecked takes individual Spectacle screenshots (slower). |
+| Continuous capture (KDE) | Checked uses a PipeWire window stream (fast); unchecked takes individual Spectacle screenshots (slower). |
 
 When KDE asks what to share, select the **game window**, not the monitor.
 The stream is checked against a Spectacle image before use.
 
 ### Display compatibility
 
-Window setup targets 1280×720 content when it fits, otherwise uses a smaller
+On KDE, window setup targets 1280×720 content when it fits, otherwise uses a smaller
 16:9 rectangle on the monitor currently containing Epic Seven. Recognition
 templates scale with the measured content width. The game must fit at least
 960×540 plus window decorations. Small KWin positioning adjustments are
@@ -170,7 +192,7 @@ or overwrite any key combinations automatically.
 
 ## Data, history and exports
 
-User data is stored in XDG directories:
+Linux user data is stored in XDG directories:
 
 | Data | Default path |
 | --- | --- |
@@ -178,7 +200,9 @@ User data is stored in XDG directories:
 | Session history | `~/.local/state/e7-shop-reroller/history.sqlite3` |
 | Diagnostic folders | `~/.local/state/e7-shop-reroller/run-history/` |
 
-The app honors XDG config/state overrides. Package upgrades preserve data.
+The app honors XDG config/state overrides on Linux. On Windows, settings,
+SQLite history and diagnostic folders are stored in
+`%LOCALAPPDATA%\e7-shop-reroller`. Package upgrades preserve data.
 **Session history…** lists saved runs. The existing **Export CSV/JSON** buttons
 save one summary per run, including actual and expected counts for all three
 currencies.
@@ -209,11 +233,12 @@ shop and is not a confirmed game-generation rule or a guarantee.
 
 ## Source and licensing
 
-The runtime uses Python, Tkinter, OpenCV, PipeWire/GStreamer, Spectacle, KWin
-and ydotool. The original recognition templates in `assets/` remain unchanged;
+The shared runtime uses Python, Tkinter, and OpenCV. The KDE backend uses
+PipeWire/GStreamer, Spectacle, KWin, and ydotool. The Windows backend uses
+Win32 and Pillow. The original recognition templates in `assets/` remain unchanged;
 transparent `assets/gui/` icons are display-only.
 
-This is a standalone Linux application **based on**
+This is a standalone application **based on**
 [Solunium/Epic-Seven-E7-Secret-Shop-Refresh](https://github.com/Solunium/Epic-Seven-E7-Secret-Shop-Refresh),
 not a GitHub fork of that repository. It retains the original project's recognition
 image templates and overall shop-rerolling concept; the KDE Wayland integration,

@@ -12,6 +12,8 @@ from session_history import state_dir
 
 WINDOW_TITLE = "epic seven"
 HANDOFF_SECONDS = 10
+VK_LBUTTON = 0x01
+VK_ESCAPE = 0x1B
 PMV2 = -4
 LEFT_DOWN = 0x0002
 LEFT_UP = 0x0004
@@ -193,8 +195,7 @@ class WindowsBackend:
     label = "Windows 11"
     supports_stream = False
     measured_geometry = True
-    stop_hint = "Switch to Epic Seven within 10 seconds. Hold Esc to stop."
-    live_supported = False
+    stop_hint = f"Switch to Epic Seven within {HANDOFF_SECONDS} seconds. Hold Esc to stop."
 
     def __init__(self, api=None):
         self.api = Win32() if api is None else api
@@ -208,6 +209,8 @@ class WindowsBackend:
             self.hwnd = self.api.find_game()
             self.identity = self.api.identity(self.hwnd)
         measured = self.api.client_region(self.hwnd)
+        if self.region is not None and measured != self.region:
+            raise RuntimeError("Epic Seven moved or changed size; start a new session")
         _, _, width, height = measured
         if width < 960 or height < 540 or abs(width * 9 / (height * 16) - 1) > .02:
             raise RuntimeError("Use a 16:9 Epic Seven window of at least 960×540")
@@ -243,7 +246,58 @@ class WindowsBackend:
         return frame
 
     def stop_pressed(self):
-        return self.api.key_down(0x1B)  # VK_ESCAPE
+        return self.api.key_down(VK_ESCAPE)
+
+    def _verify_target(self, point, stop_check):
+        stop_check()
+        if self.region is None:
+            raise RuntimeError("Verify Epic Seven window setup before input")
+        x, y, w, h = self.region
+        if not (x <= point[0] < x + w and y <= point[1] < y + h):
+            raise RuntimeError(f"Input target {point} is outside the measured game client")
+        self._verify(self.region)
+        if not self.api.owns_point(self.hwnd, point):
+            raise RuntimeError(f"Epic Seven does not own the input target {point}")
+
+    def _move_verified(self, point, stop_check):
+        self._verify_target(point, stop_check)
+        self.api.move(point)
+        self._verify_target(point, stop_check)
+        if self.api.cursor() != point:
+            raise RuntimeError(f"Pointer did not stay at {point}")
+
+    def _press(self, *events):
+        if self.api.key_down(VK_LBUTTON):
+            raise RuntimeError("Release the left mouse button before continuing")
+        sent = self.api.buttons(*events)
+        if sent != len(events):
+            if sent:
+                self._release()
+            raise RuntimeError("Windows rejected mouse input. Use a standard-user game session.")
+
+    def _release(self):
+        if self.api.buttons(LEFT_UP) != 1:
+            raise RuntimeError("Windows rejected mouse release. Release the button manually.")
+
+    def click(self, point, stop_check):
+        self._move_verified(point, stop_check)
+        self._press(LEFT_DOWN, LEFT_UP)
+
+    def drag(self, start, end, stop_check):
+        self._verify_target(end, stop_check)
+        self._move_verified(start, stop_check)
+        self._press(LEFT_DOWN)
+        point = start
+        try:
+            for step in range(1, 13):
+                time.sleep(.02)
+                if self.api.cursor() != point:
+                    raise RuntimeError("Pointer moved during the shop drag")
+                point = tuple(round(a + (b - a) * step / 12) for a, b in zip(start, end))
+                self._move_verified(point, stop_check)
+        finally:
+            # Release even on cancellation or a focus change after button-down.
+            self._release()
 
     @contextmanager
     def _run_lock(self):

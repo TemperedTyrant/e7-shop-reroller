@@ -20,7 +20,6 @@ class LinuxBackend:
     supports_stream = True
     measured_geometry = False
     stop_hint = "Keep the Pause/Resume shortcut accessible."
-    live_supported = True
 
     def setup_window(self, region, stop_check, log):
         from window_setup import setup_window

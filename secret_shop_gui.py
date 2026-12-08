@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 
 from desktop_backend import desktop_backend
-from shop_vision import detect, read_image, scan, write_image
+from shop_vision import ITEMS, detect, prepared_template, read_image, scan, write_image
 from run_policy import (DROP_RATES, SLOTS_PER_SHOP, can_refresh,
                         expected_appearances, recognition_scale, format_duration)
 from session_history import (load_settings, save_settings, record_session, totals,
@@ -140,6 +140,8 @@ class Runner:
         self.check()
         if self.pause_requested.is_set() or (self.folder / "PAUSE").exists():
             self.intervene("Paused by user. Resume to continue, or Stop to end the run.")
+            if self.backend.measured_geometry:
+                self.backend.setup_window(self.s["region"], self.check, self.log)
 
     def intervene(self, reason):
         self.pause_reason = reason
@@ -446,8 +448,9 @@ class Runner:
 
         for index, hit in enumerate(targets):
             self.checkpoint()
-            before = verified["frame"] if index == 0 else self.raw(f"{name}-next-item-{index}")
-            if index:
+            recheck_row = index > 0 or self.backend.measured_geometry
+            before = self.raw(f"{name}-next-item-{index}") if recheck_row else verified["frame"]
+            if recheck_row:
                 # Prior purchase may animate over another item. Revalidate
                 # its icon *at the same row* against this fresh screenshot.
                 # Retry only if necessary; no unconditional animation wait.
@@ -500,9 +503,6 @@ class Runner:
         self.publish_stats()
 
     def run(self):
-        if self.s["live"] and not self.backend.live_supported:
-            self.log("This desktop backend is read-only")
-            return
         lock = self.backend.acquire_run()
         if lock is None:
             self._run(active_run_path())
@@ -879,8 +879,7 @@ class App:
         controls = ttk.Frame(footer)
         controls.pack(fill="x")
         self.start = ttk.Button(controls, text="▶  Start run", style="Start.TButton", command=self.start_run)
-        if self.backend.live_supported:
-            self.start.pack(side="left", padx=(0, 8))
+        self.start.pack(side="left", padx=(0, 8))
         self.test_run = ttk.Button(controls, text="Test scan (read-only)", command=lambda: self.start_run(test=True))
         self.test_run.pack(side="left", padx=(0, 8))
         self.pause_button = ttk.Button(controls, text="Ⅱ  PAUSE", style="Stop.TButton",
@@ -888,7 +887,7 @@ class App:
         self.pause_button.pack(side="left", padx=(0, 8))
         ttk.Button(controls, text="■  End session", command=self.stop_run).pack(side="left", padx=(0, 8))
         if self.backend.measured_geometry:
-            ttk.Label(controls, text=self.backend.stop_hint, style="Muted.TLabel").pack(side="right")
+            ttk.Label(controls, text="Hold Esc to stop", style="Muted.TLabel").pack(side="right")
         else:
             ttk.Button(controls, text="Setup Global PAUSE/RESUME Shortcut",
                        command=self.copy_stop_command).pack(side="right")
@@ -1545,8 +1544,40 @@ class App:
         self.root.mainloop()
 
 
+def smoke_test():
+    """Exercise packaged imports and assets without touching the game or user data."""
+    from PIL import ImageGrab
+
+    if not callable(ImageGrab.grab) or not desktop_backend().measured_geometry:
+        raise RuntimeError("Windows capture backend failed to load")
+    root = tk.Tk()
+    root.withdraw()
+    root.destroy()
+    for item, filename in ITEMS.items():
+        template = prepared_template(filename, 1.5)
+        frame = np.pad(template, ((30, 30), (30, 30), (0, 0)))
+        hits, _ = detect(frame, .99, selected={item}, scales=(1.5,))
+        if not any(hit["item"] == item and (hit["x"], hit["y"]) == (30, 30) for hit in hits):
+            raise RuntimeError(f"Packaged recognition failed for {item}")
+    for icon in ("covenant", "mystic", "friendship", "skystone"):
+        if read_image(ROOT / "assets" / "gui" / f"{icon}.png") is None:
+            raise RuntimeError(f"Missing GUI asset: {icon}")
+
+
 if __name__ == "__main__":
     if sys.platform == "win32":
         from windows_backend import use_physical_pixels
+
+        if len(sys.argv) == 3 and sys.argv[1] == "--smoke-test":
+            smoke_log = Path(sys.argv[2])
+            try:
+                use_physical_pixels()
+                smoke_test()
+            except Exception:
+                import traceback
+                smoke_log.write_text(traceback.format_exc(), encoding="utf-8")
+                raise SystemExit(1)
+            smoke_log.write_text("OK\n", encoding="utf-8")
+            raise SystemExit(0)
         use_physical_pixels()
     App().run()

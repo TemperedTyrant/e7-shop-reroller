@@ -17,7 +17,8 @@ class SessionHistoryTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        override = patch.dict(os.environ, {"XDG_STATE_HOME": self.directory.name})
+        override = patch.dict(os.environ, {"XDG_STATE_HOME": self.directory.name,
+                                           "LOCALAPPDATA": self.directory.name})
         override.start()
         self.addCleanup(override.stop)
 

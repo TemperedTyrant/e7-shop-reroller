@@ -18,6 +18,28 @@ tests require OpenCV; if missing, they report **skipped**. A GitHub Actions job
 installs these dependencies before running the complete suite. Manual live
 testing is still required for KWin, PipeWire, clicking, and actual game animations.
 
+## Windows preview build
+
+Use x64 Python 3.12 on Windows 11. From the project root in PowerShell:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r windows/requirements.txt
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
+.\windows\build.ps1 -Python .\.venv\Scripts\python.exe
+```
+
+The result is `dist/E7-Shop-Reroller-windows-x64.zip`. The build launches the
+bundled executable for a smoke test of Tk, the native backend bindings, and
+the recognition assets. The PR workflow stores the ZIP as a build artifact.
+The preview uses the standard per-user data directory for settings and history.
+
+Before approving Windows live support, exercise the window setup and read-only
+scan against the real PC client at 1280×720 and on a scaled secondary monitor.
+Verify that switching away, opening an overlay, and resizing prevent input in
+a supervised session. Then confirm the billed refresh limit, purchase
+verification, and exported session details with a small supervised run.
+
 ## Arch release builds (GitHub Actions)
 
 **To publish a new version**, first add its release notes to `CHANGELOG.md`

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 — Unreleased
+
+- Windows 11 x64 support for the PC client, including window activation,
+  read-only scans, guarded purchases and refreshes, and session history.
+- Windows capture checks verify foreground, geometry, and game transitions.
+  List-settling checks run during the post-scroll wait to reduce idle time.
+- Portable PyInstaller ZIP and Windows CI with regression and executable
+  smoke tests. KDE Plasma Wayland and Arch packages remain supported.
+
 ## 1.1.0 — 2026-11-02
 
 - Human-readable elapsed time, ETA, and performance timing breakdowns.

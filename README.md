@@ -12,11 +12,10 @@ account at risk; review those terms before deciding whether to use the app.
 
 ## Platform compatibility
 
-The published package targets **KDE Plasma on Wayland**. The Windows 11 x64
-preview builds from source and uses the native Epic Seven PC client in
-windowed mode. Real-game verification on Windows is pending.
-
-- **Tested:** Arch Linux with KDE Plasma Wayland and the PC edition of E7
+- **Windows 11 x64:** Tested with the PC client in windowed mode at about
+  1300×730 client pixels. Live tests covered automatic window activation,
+  paid refreshes, and Covenant Bookmark and Friendship Point purchases.
+- **Arch Linux:** Tested with KDE Plasma Wayland and the PC edition of E7
   through Steam/Proton, at 1280×720 and approximately 1008×567 game content.
 - **Packaged:** Prebuilt **x86-64 Arch Linux** package (`.pkg.tar.zst`).
   The instructions below are for Arch Linux and Arch-based distributions.
@@ -24,17 +23,24 @@ windowed mode. Real-game verification on Windows is pending.
   or Kubuntu may be compatible, but have **not been tested or packaged**.
   They require their own dependency setup; the Arch package cannot be
   installed with `dnf`, `zypper`, or `apt`.
-- **Not verified:** Steam Deck/SteamOS, fractional display scaling, and 1080p
-  game setups. Displays unable to fit at least 960×540 game content plus
-  decorations are unsupported (including 800×480).
+- **Unverified display setups:** Steam Deck/SteamOS, fractional display
+  scaling, and 1080p game content. The game window needs room for at least
+  960×540 client pixels plus decorations.
 
 Supervise all live runs. GNOME Wayland and X11 are not supported.
 
-## Windows 11 preview
+## Install on Windows 11 x64
 
-1. Download the Windows ZIP from the pull request's **Windows preview** check.
-   Extract the ZIP and launch `E7-Shop-Reroller.exe` from the extracted folder.
-   Keep the whole folder together.
+Look for `E7-Shop-Reroller-windows-x64.zip` in the
+[GitHub release assets](https://github.com/TemperedTyrant/e7-shop-reroller/releases/latest).
+If the release has no Windows ZIP, a preview build is available from the
+[Windows preview workflow](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/windows-preview.yml).
+Open a successful run and download its ZIP from **Artifacts**. GitHub may
+require you to sign in for an Actions download.
+
+1. Extract the **entire** ZIP and run `E7-Shop-Reroller.exe` from the extracted
+   `E7-Shop-Reroller` folder. Keep the EXE and its `_internal` folder together.
+   The bundle includes the Python runtime and runs as a standard user.
 2. Open the Secret Shop at the top of the list. Use a 16:9 game window with at
    least 960×540 client pixels, entirely on one monitor.
 3. Run **Window setup & calibration… → Test Window Setup**. The app restores
@@ -52,7 +58,19 @@ the existing window size and position. Covering, moving, minimizing, resizing, o
 switching away from the game prevents further automation until the applicable
 window checks pass. Launch both programs as your standard user.
 
-## Download & Install (Arch Linux package)
+For a released ZIP, you can verify its SHA-256 using the accompanying
+`windows.sha256` file. Run the following from the folder with both downloads:
+
+```powershell
+$expected = ((Get-Content .\windows.sha256 -TotalCount 1) -split '\s+')[0]
+$actual = (Get-FileHash .\E7-Shop-Reroller-windows-x64.zip -Algorithm SHA256).Hash
+if ($actual -ne $expected) { throw 'Windows ZIP checksum mismatch' }
+```
+
+To upgrade, exit the app and extract the new ZIP into a fresh folder. Your
+settings and history are stored under `%LOCALAPPDATA%\e7-shop-reroller`.
+
+## Install on Arch Linux
 
 **Recommended for Arch Linux:** Install the prebuilt package from the latest
 [GitHub release](https://github.com/TemperedTyrant/e7-shop-reroller/releases/latest).
@@ -165,7 +183,7 @@ Hover over a **?** next to a setting for help.
 | Setting | Meaning |
 | --- | --- |
 | Match threshold (`0.70`) | Minimum image-match confidence. Lower values risk false positives; higher values can miss items. |
-| Input delay (`0.35 s`) | Wait after each click; supported `0.20–10 s`. The minimum `0.20 s` has been tested. |
+| Input delay (`0.35 s`) | Wait after each click. The accepted range is `0.20–10 s`. Windows live tests used `0.35 s`. |
 | Dialog-change score (`8.0`) | Required visual difference to recognize a Buy/Refresh dialog transition. |
 | Continuous capture (KDE) | Checked uses a PipeWire window stream (fast); unchecked takes individual Spectacle screenshots (slower). |
 

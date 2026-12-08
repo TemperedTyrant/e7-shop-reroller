@@ -161,6 +161,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: E7-Shop-Reroller-windows-x64.zip
+          skip-decompress: true
           path: dist
       - name: Verify both platforms and publish
         shell: bash

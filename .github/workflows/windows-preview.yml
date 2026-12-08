@@ -63,6 +63,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: E7-Shop-Reroller-windows-x64.zip
+          skip-decompress: true
       - name: Verify the portable ZIP after download
         shell: bash
         run: |

@@ -280,7 +280,7 @@ class WindowsBackendTest(unittest.TestCase):
         with TemporaryDirectory() as directory, patch(
                 "secret_shop_gui.run_history_dir", return_value=Path(directory)):
             runner = Runner({"region": (0, 0, 100, 60), "live": True, "delay": .35,
-                             "limit_mode": "refreshes", "limit_value": 2},
+                             "limit_mode": "refreshes", "limit_value": 2, "detailed": False},
                             lambda _: None, threading.Event(), lambda _: None,
                             backend=self.backend)
             runner.shop_still = True

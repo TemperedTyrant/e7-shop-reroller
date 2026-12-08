@@ -38,6 +38,9 @@ If the release has no Windows ZIP, a preview build is available from the
 Open a successful run and download its ZIP from **Artifacts**. GitHub may
 require you to sign in for an Actions download.
 
+**Unsigned executable.** Microsoft Defender SmartScreen may show a
+**Windows protected your PC** warning when you first launch the app.
+
 1. Extract the **entire** ZIP and run `E7-Shop-Reroller.exe` from the extracted
    `E7-Shop-Reroller` folder. Keep the EXE and its `_internal` folder together.
    The bundle includes the Python runtime and runs as a standard user.

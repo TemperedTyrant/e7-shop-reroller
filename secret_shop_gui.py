@@ -93,6 +93,7 @@ class Runner:
         self.counts["friendship"] = 0
         self.cycle_id = 0
         self.latest_frame = None
+        self.shop_still = False
         self.shops_reviewed = 0
         self.stream = None
         self.pause_requested = threading.Event()
@@ -144,6 +145,7 @@ class Runner:
                 self.backend.setup_window(self.s["region"], self.check, self.log)
 
     def intervene(self, reason):
+        self.shop_still = False
         self.pause_reason = reason
         self.resume_requested.clear()
         resume_marker = self.folder / "RESUME"
@@ -219,6 +221,7 @@ class Runner:
         self.check()
         self.log(f"Click target {point}")
         if self.s["live"]:
+            self.shop_still = False
             started = time.perf_counter()
             try:
                 self.backend.click(point, self.check)
@@ -311,7 +314,7 @@ class Runner:
                                    f"{timeout:.1f}s (best score={strongest:.1f})")
             self.pause(.12 if self.backend.require_settle else .06)
 
-    def wait_for_shop_still(self, phase, timeout=1.5):
+    def wait_for_shop_still(self, phase, timeout=1.5, minimum_wait=0.0):
         """Let item rows settle after refresh/drag before trusting matching.
 
         Fast capture can return a frame while the shop's list is still
@@ -322,15 +325,18 @@ class Runner:
         _, _, w, h = self.s["region"]
         ys = slice(round(h*.10), round(h*.91))
         xs = slice(round(w*.39), round(w*.56))
+        self.shop_still = False
+        not_before = time.monotonic() + minimum_wait
         previous = cv2.cvtColor(self.raw(f"{phase}-settle-0")[ys, xs], cv2.COLOR_BGR2GRAY)
-        deadline = time.monotonic() + timeout
+        deadline = not_before + timeout
         stable = 0
         while time.monotonic() < deadline:
             self.pause(.10)
             current = cv2.cvtColor(self.raw(f"{phase}-settle")[ys, xs], cv2.COLOR_BGR2GRAY)
             motion = float(np.mean(cv2.absdiff(previous, current)))
             stable = stable + 1 if motion < 2.5 else 0
-            if stable >= 2:
+            if stable >= 2 and time.monotonic() >= not_before:
+                self.shop_still = True
                 return
             previous = current
         reason = f"{phase}: item column did not settle within {timeout:.1f}s"
@@ -485,16 +491,20 @@ class Runner:
         self.log("Scroll shop down" if downward else "Scroll shop up")
         if self.s["live"]:
             self.check()
+            self.shop_still = False
             started = time.perf_counter()
             try:
                 start, end = (low, high) if downward else (high, low)
                 self.backend.drag(start, end, self.check)
             finally:
                 self.timings["scroll"] += time.perf_counter() - started
-            delay = 0.5 if self.s["speed"] == "balanced" else 0.3
             if self.backend.require_settle:
-                delay = max(.5, self.s["delay"])
-            self.pause(delay)
+                # Sample while the post-drag delay elapses. The final samples
+                # must still show a settled list after the full delay.
+                self.wait_for_shop_still("after-scroll", minimum_wait=max(.5, self.s["delay"]))
+            else:
+                self.pause(0.5 if self.s["speed"] == "balanced" else 0.3)
+                self.wait_for_shop_still("after-scroll")
 
     def refresh(self):
         x, y, w, h = self.s["region"]
@@ -505,7 +515,8 @@ class Runner:
             raise Cancelled("Skystone limit reached before refreshing")
         before = self.latest_frame
         if self.backend.require_settle:
-            self.wait_for_shop_still("before-refresh")
+            if not self.shop_still:
+                self.wait_for_shop_still("before-refresh")
             before = self.raw("before-refresh")
         elif before is None:
             before = self.raw("before-refresh")
@@ -591,7 +602,6 @@ class Runner:
                         self.shop_half("top")
                         self.checkpoint()
                         self.scroll(True)
-                        self.wait_for_shop_still("after-scroll")
                         self.shop_half("bottom")
                         self.checkpoint()
                         break
@@ -656,7 +666,8 @@ class Runner:
                     time.monotonic() - refresh_started, 3)
                 self.log(f"Refresh {self.counts['refreshes']} completed; "
                          f"spent {self.counts['refreshes']*3} Skystones")
-                self.pause(self.s["delay"])
+                if not self.backend.require_settle:
+                    self.pause(self.s["delay"])
             self.log(f"Run complete: {self.cycle_id} shops scanned, "
                      f"{self.counts['refreshes']} paid refreshes; no further refreshes")
             status = "complete"

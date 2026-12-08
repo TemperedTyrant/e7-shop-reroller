@@ -249,6 +249,55 @@ class WindowsBackendTest(unittest.TestCase):
                 self.backend.drag(self.point, (-800, 500), stop)
         self.assertEqual(self.api.events, [self.point, (0x2,), (0x4,)])
 
+    def test_scroll_settle_samples_during_delay_and_checks_late_motion(self):
+        from secret_shop_gui import Runner
+
+        still = np.full((60, 100, 3), 100, dtype=np.uint8)
+        moved = np.full_like(still, 130)
+        clock = [0.0]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with TemporaryDirectory() as directory, patch(
+                "secret_shop_gui.run_history_dir", return_value=Path(directory)), patch(
+                "secret_shop_gui.time.monotonic", side_effect=lambda: clock[0]):
+            runner = Runner({"region": (0, 0, 100, 60), "live": True, "delay": .35},
+                            lambda _: None, threading.Event(), lambda _: None,
+                            backend=self.backend)
+            runner.pause = advance
+            runner.raw = Mock(side_effect=[still] * 5 + [moved] * 3)
+            with patch.object(self.backend, "drag"):
+                runner.scroll(True)
+            self.assertAlmostEqual(clock[0], .7)
+            self.assertEqual(runner.raw.call_count, 8)
+            self.assertTrue(runner.shop_still)
+
+    def test_refresh_reuses_settle_check_until_game_input(self):
+        from secret_shop_gui import Runner
+
+        frame = np.zeros((60, 100, 3), dtype=np.uint8)
+        with TemporaryDirectory() as directory, patch(
+                "secret_shop_gui.run_history_dir", return_value=Path(directory)):
+            runner = Runner({"region": (0, 0, 100, 60), "live": True, "delay": .35,
+                             "limit_mode": "refreshes", "limit_value": 2},
+                            lambda _: None, threading.Event(), lambda _: None,
+                            backend=self.backend)
+            runner.shop_still = True
+            runner.pause = Mock()
+            runner.raw = Mock(return_value=frame)
+            runner.wait_for_shop_still = Mock()
+            runner.wait_for_change = Mock(return_value=frame)
+            with patch.object(self.backend, "click"):
+                runner.refresh()
+                runner.wait_for_shop_still.assert_not_called()
+                self.assertFalse(runner.shop_still)
+                runner.refresh()
+
+        runner.wait_for_shop_still.assert_called_once_with("before-refresh")
+        self.assertEqual(runner.raw.call_count, 2)
+        self.assertEqual(runner.counts["refreshes"], 2)
+
     def test_refresh_waits_for_stable_dialog_and_reopened_shop(self):
         from secret_shop_gui import Runner
 

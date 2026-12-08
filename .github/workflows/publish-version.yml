@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'New version, without v (for example 1.1.0)'
+        description: 'New version, without v (for example 1.2.0)'
         required: true
         type: string
 
@@ -25,6 +25,7 @@ jobs:
       contents: write
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      packaging_ref: ${{ steps.package-recipe.outputs.ref }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       VERSION: ${{ inputs.version }}
@@ -89,53 +90,114 @@ jobs:
           git push --atomic origin HEAD:main "refs/tags/$tag"
 
       - name: Verify tagged source archive and pin checksum on main
-        shell: bash
-        if: env.REUSE_TAG != 'true'
-        run: |
-          set -euo pipefail
-          tag="v$VERSION"
-          archive="${RUNNER_TEMP}/e7-shop-reroller-$VERSION.tar.gz"
-          url="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/$tag.tar.gz"
-          curl --fail --location --retry 8 --retry-all-errors \
-            --retry-delay 3 --output "$archive" "$url"
-          tar -tzf "$archive" >/dev/null
-          checksum="$(sha256sum "$archive" | cut -d' ' -f1)"
-          [[ "$checksum" =~ ^[0-9a-f]{64}$ ]] || exit 1
-          sed -i -E "s/^sha256sums=.*/sha256sums=('$checksum')/" arch/PKGBUILD.aur.template
-          git add arch/PKGBUILD.aur.template
-          git commit -m "Pin verified $tag source archive checksum"
-          git push origin HEAD:main
-
-      - name: Verify existing tag and pinned checksum before retrying
-        if: env.REUSE_TAG == 'true'
+        id: package-recipe
         shell: bash
         run: |
           set -euo pipefail
           tag="v$VERSION"
-          # Never reassign a published or existing tag. Only resume a previous
-          # attempt if its archive is already covered by a pinned checksum.
-          git fetch origin "refs/tags/$tag:refs/tags/$tag"
-          git merge-base --is-ancestor "$tag^{commit}" origin/main || {
-            echo "::error::Existing tag $tag is not reachable from main."
-            exit 1
-          }
-          grep -Fxq "pkgver=$VERSION" arch/PKGBUILD.aur.template || exit 1
+          recipe=arch/PKGBUILD.aur.template
+          if [[ "${REUSE_TAG:-false}" == "true" ]]; then
+            git fetch origin "refs/tags/$tag:refs/tags/$tag"
+            git merge-base --is-ancestor "$tag^{commit}" HEAD || {
+              echo "::error::Existing tag $tag is not reachable from main."
+              exit 1
+            }
+          fi
+          grep -Fxq "pkgver=$VERSION" "$recipe"
           archive="${RUNNER_TEMP}/e7-shop-reroller-$VERSION.tar.gz"
           curl --fail --location --retry 8 --retry-all-errors --retry-delay 3 \
-            --output "$archive" \
-            "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/$tag.tar.gz"
+            --output "$archive" "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/$tag.tar.gz"
+          tar -tzf "$archive" >/dev/null
           checksum="$(sha256sum "$archive" | cut -d' ' -f1)"
-          grep -Fxq "sha256sums=('$checksum')" arch/PKGBUILD.aur.template || {
-            echo '::error::Cannot retry: the release source checksum is not pinned on main.'
-            exit 1
-          }
+          [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]
+          if grep -Fxq "sha256sums=('REPLACE_WITH_VERIFIED_SHA256')" "$recipe"; then
+            sed -i -E "s/^sha256sums=.*/sha256sums=('$checksum')/" "$recipe"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add "$recipe"
+            git commit -m "Pin verified $tag source archive checksum"
+            git push origin HEAD:main
+          else
+            grep -Fxq "sha256sums=('$checksum')" "$recipe" || {
+              echo "::error::The existing package checksum does not match $tag."
+              exit 1
+            }
+          fi
+          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-  release:
-    name: Build, verify, and publish Arch release
+  arch:
+    name: Build Arch Linux package
     needs: prepare
-    permissions:
-      contents: write
-    uses: ./.github/workflows/arch-release-package.yml
+    uses: ./.github/workflows/arch-build.yml
     with:
       tag: ${{ needs.prepare.outputs.tag }}
-      publish_new_release: true
+      packaging_ref: ${{ needs.prepare.outputs.packaging_ref }}
+
+  windows:
+    name: Build Windows x64 ZIP
+    needs: prepare
+    uses: ./.github/workflows/windows-preview.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+
+  publish:
+    name: Publish both platforms
+    needs: [prepare, arch, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      WINDOWS_SHA256: ${{ needs.windows.outputs.sha256 }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Download Arch package
+        uses: actions/download-artifact@v8
+        with:
+          name: e7-shop-reroller-${{ needs.prepare.outputs.tag }}-archlinux
+          path: dist
+      - name: Download Windows ZIP
+        uses: actions/download-artifact@v8
+        with:
+          name: E7-Shop-Reroller-windows-x64.zip
+          path: dist
+      - name: Verify both platforms and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          arch_package="e7-shop-reroller-${RELEASE_TAG#v}-1-x86_64.pkg.tar.zst"
+          windows_zip="E7-Shop-Reroller-windows-x64.zip"
+          [[ "$WINDOWS_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$WINDOWS_SHA256" "$windows_zip" > windows.sha256
+          sha256sum --check package.sha256 windows.sha256
+
+          gh api "repos/$GITHUB_REPOSITORY/contents/CHANGELOG.md?ref=$RELEASE_TAG" \
+            --jq '.content' | base64 --decode > CHANGELOG.md
+          awk -v version="${RELEASE_TAG#v}" '
+            index($0, "## " version " ") == 1 { printing=1; next }
+            printing && /^## / { exit }
+            printing { print }
+          ' CHANGELOG.md > release-notes.md
+          if [[ ! -s release-notes.md ]]; then
+            echo "::error::No release notes found for $RELEASE_TAG in CHANGELOG.md"
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $RELEASE_TAG already exists; refusing to overwrite it."
+            exit 1
+          fi
+
+          assets=("$arch_package" package.sha256 "$windows_zip" windows.sha256)
+          gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+            --title "E7 Shop Reroller $RELEASE_TAG" --notes-file release-notes.md \
+            --verify-tag --draft
+          expected=$(printf '%s\n' "${assets[@]}" | sort)
+          actual=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name' | sort)
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Draft assets do not match the verified release files."
+            exit 1
+          fi
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false

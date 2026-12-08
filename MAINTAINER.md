@@ -45,35 +45,6 @@ ZIP and verify startup as a standard user. For additional live coverage, test
 a minimized game, a scaled secondary monitor, and Mystic Medal purchases.
 Verify that focus loss, overlays, and resizing stop game input.
 
-## Publish the Windows ZIP with a release
-
-1. Merge the Windows changes and the unreleased changelog entry before tagging.
-   The **Prepare and publish version** workflow below creates the version tag and
-   publishes the Arch assets. It does not attach a Windows ZIP.
-2. Build and smoke-test the Windows ZIP using that exact tag, for example
-   `git switch --detach v1.2.0` in a clean checkout. If using the **Windows preview**
-   workflow for the tagged build, verify the run's source commit matches the tag
-   before downloading its artifact.
-3. Review bundled third-party license notices before distribution. If using
-   Authenticode signing, sign before creating the final ZIP and calculating its
-   checksum. The current build script produces an unsigned executable. Windows
-   may warn about an unrecognized executable or block it under Smart App Control.
-4. Generate the Windows checksum beside the ZIP, keeping it separate from
-   Arch's `package.sha256`:
-
-   ```powershell
-   $zip = 'dist/E7-Shop-Reroller-windows-x64.zip'
-   $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-   "$hash  E7-Shop-Reroller-windows-x64.zip" |
-       Set-Content -Encoding ascii 'dist/windows.sha256'
-   ```
-
-5. Attach the ZIP and `windows.sha256` to the matching GitHub Release. If the
-   repository uses immutable releases, stage both platforms' assets on a draft
-   before publishing. That requires changing the current Arch-first workflow.
-   Verify that both platforms' downloads appear under **Assets** and that the
-   published tag exposes the corresponding source.
-
 ### One executable file
 
 The current portable ZIP contains a real Windows EXE and needs no installer.
@@ -82,18 +53,32 @@ Shipping a single, standalone EXE would require a separate PyInstaller
 startup. Smoke-test that build, including first launch and assets, before
 publishing it as a separate download.
 
-## Arch release builds (GitHub Actions)
+## Publish Arch Linux and Windows together
 
 **To publish a new version**, first add its release notes to `CHANGELOG.md`
 under an unreleased heading such as `## 1.2.0 — Unreleased` and merge them
 into `main`. Then run **Actions → Prepare and publish version → Run workflow**
 from `main` and enter the version **without** `v` (for example `1.2.0`).
 
-The workflow updates the local and AUR package versions, commits the tagged
-source, computes the GitHub archive SHA256, and pins the verified checksum in
-a follow-up `main` commit. A second job runs the offline tests and builds the
-Arch package. **Only after the package passes verification** does it create
-and publish the GitHub release with the package and checksum attached.
+The workflow updates the Arch packaging version, tags the release source, and
+pins its verified archive checksum in a follow-up commit. Arch Linux and
+Windows x64 build in parallel. Both use the same tagged source. The Windows
+build runs the offline tests and launches the bundled EXE for a smoke test.
+The Arch build runs its package checks in the Arch Linux container.
+
+After both jobs pass, the publishing job verifies their SHA-256 checksums and
+stages all four assets on a draft GitHub release. It publishes only after all
+four assets are present.
+
+| Platform | Release assets |
+| --- | --- |
+| Arch Linux x86-64 | `e7-shop-reroller-<version>-1-x86_64.pkg.tar.zst`, `package.sha256` |
+| Windows x64 | `E7-Shop-Reroller-windows-x64.zip`, `windows.sha256` |
+
+If a build fails after tagging, dispatch the workflow again with the same
+version. It verifies and reuses the tag. If publishing fails after creating
+the draft, inspect the draft and its assets before retrying. The workflow
+preserves existing releases and their assets. Windows uses an unsigned EXE.
 
 Release tags cannot safely contain their own archive SHA256 because that
 would change the archive hash. For that reason, use the *post-tag* pinned
@@ -104,8 +89,7 @@ The separate **Actions → Build Arch release package → Run workflow** remains
 available to rebuild an existing published release (for example `v1.0.0`).
 It also runs for independently published releases, but pushes of tags by
 themselves no longer trigger it. Rebuilds refuse to replace existing assets.
-GitHub Actions uses an **unsigned** `.pkg.tar.zst` and `package.sha256`;
-the build artifact also includes `.SRCINFO` and is retained for 30 days.
+The Arch build also stores `.SRCINFO` in its Actions artifact for 30 days.
 
 The automated release requires workflow permission to create commits and tags
 on `main`. Branch rules that restrict GitHub Actions from pushing will

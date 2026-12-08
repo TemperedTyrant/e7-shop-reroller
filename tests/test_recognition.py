@@ -60,6 +60,7 @@ class RecognitionTest(unittest.TestCase):
 
     def test_final_shop_is_scanned_with_no_extra_refresh(self):
         import secret_shop_gui as gui
+        from desktop_backend import LinuxBackend
 
         for mode, budget in (("refreshes", 10), ("skystones", 30),
                              ("skystones", 31)):
@@ -73,7 +74,8 @@ class RecognitionTest(unittest.TestCase):
                 with patch.object(gui, "run_history_dir", return_value=root), \
                         patch.object(gui, "active_run_path", return_value=root / "active.json"), \
                         patch.object(gui, "record_session"):
-                    runner = gui.Runner(settings, lambda _: None, threading.Event(), lambda _: None)
+                    runner = gui.Runner(settings, lambda _: None, threading.Event(), lambda _: None,
+                                        backend=LinuxBackend())
                     visited = []
                     runner.shop_half = lambda half: visited.append((runner.cycle_id, half))
                     runner.scroll = lambda _: None

@@ -1,8 +1,11 @@
 """Exercise Windows safeguards with a fake desktop and no real input."""
+from contextlib import nullcontext
 import ctypes
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -97,6 +100,28 @@ class WindowsBackendTest(unittest.TestCase):
         hit, = result["hits"]
         self.assertEqual((hit["desktop_x"], hit["desktop_y"]), (-740, 120))
         self.assertEqual(self.api.events, [])
+
+    def test_runner_read_only_scan_with_verified_offer_never_sends_input(self):
+        import secret_shop_gui as gui
+
+        settings = {"region": (0, 0, 1280, 720), "items": {"covenant"},
+                    "auto_window": True, "continuous": False, "live": False,
+                    "limit_mode": "refreshes", "limit_value": 1,
+                    "threshold": .9, "scales": (1.5,), "detailed": True}
+        with TemporaryDirectory() as directory, patch.object(
+                gui, "run_history_dir", return_value=Path(directory)), patch.object(
+                gui, "record_session") as save_session, patch.object(
+                self.backend, "acquire_run", return_value=nullcontext()):
+            runner = gui.Runner(settings, lambda _: None, threading.Event(), lambda _: None,
+                                backend=self.backend)
+            runner.run()
+            summary = json.loads((runner.folder / "summary.json").read_text())
+            self.assertEqual(save_session.call_args.args[2], "test")
+            self.assertEqual(summary["refreshes"], 0)
+            self.assertEqual(summary["covenant"], 0)
+            self.assertEqual([event["item"] for event in runner.shop_events], ["covenant"])
+            self.assertTrue((runner.folder / "cycle-0001-top-pass-0.png").is_file())
+            self.assertEqual(self.api.events, [])
 
     def test_rejects_unsupported_or_blank_window(self):
         for region, blank, error in [

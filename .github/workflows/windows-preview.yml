@@ -27,6 +27,6 @@ jobs:
         run: ./windows/build.ps1
       - uses: actions/upload-artifact@v7
         with:
-          name: E7-Shop-Reroller-windows-x64
+          archive: false
           path: dist/E7-Shop-Reroller-windows-x64.zip
           if-no-files-found: error

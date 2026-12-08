@@ -1,0 +1,264 @@
+"""Windows 11 client measurement, foreground capture, and guarded mouse input."""
+import ctypes as ct
+from ctypes import wintypes as wt
+from contextlib import contextmanager
+import time
+
+import cv2
+import numpy as np
+
+from session_history import state_dir
+
+
+WINDOW_TITLE = "epic seven"
+HANDOFF_SECONDS = 10
+PMV2 = -4
+LEFT_DOWN = 0x0002
+LEFT_UP = 0x0004
+
+
+class MonitorInfo(ct.Structure):
+    _fields_ = [("size", wt.DWORD), ("monitor", wt.RECT),
+                ("work", wt.RECT), ("flags", wt.DWORD)]
+
+
+class MouseInput(ct.Structure):
+    _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("data", wt.DWORD),
+                ("flags", wt.DWORD), ("time", wt.DWORD),
+                ("extra", ct.c_size_t)]
+
+
+class Input(ct.Structure):
+    # MOUSEINPUT is the largest member of the native INPUT union.
+    _fields_ = [("type", wt.DWORD), ("mouse", MouseInput)]
+
+
+def use_physical_pixels():
+    """Set DPI awareness before importing Tk or measuring desktop geometry."""
+    user = ct.WinDLL("user32", use_last_error=True)
+    user.SetProcessDpiAwarenessContext.argtypes = (ct.c_void_p,)
+    user.GetThreadDpiAwarenessContext.restype = ct.c_void_p
+    user.AreDpiAwarenessContextsEqual.argtypes = (ct.c_void_p, ct.c_void_p)
+    if not user.SetProcessDpiAwarenessContext(PMV2):
+        if not user.AreDpiAwarenessContextsEqual(user.GetThreadDpiAwarenessContext(), PMV2):
+            raise RuntimeError("E7 Shop Reroller requires per-monitor V2 DPI awareness")
+
+
+def _overlaps(rect, region):
+    x, y, w, h = region
+    return (rect.left < x + w and x < rect.right and
+            rect.top < y + h and y < rect.bottom)
+
+
+class Win32:
+    def __init__(self):
+        self.user = ct.WinDLL("user32", use_last_error=True)
+        self.dwm = ct.WinDLL("dwmapi", use_last_error=True)
+        self.enum_callback = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        self._bind(self.dwm, "DwmGetWindowAttribute", wt.LONG,
+                   wt.HWND, wt.DWORD, ct.c_void_p, wt.DWORD)
+        signatures = (
+            ("EnumWindows", wt.BOOL, self.enum_callback, wt.LPARAM),
+            ("IsWindowVisible", wt.BOOL, wt.HWND),
+            ("IsIconic", wt.BOOL, wt.HWND),
+            ("GetWindowTextW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int),
+            ("GetWindowThreadProcessId", wt.DWORD, wt.HWND, ct.POINTER(wt.DWORD)),
+            ("GetClientRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT)),
+            ("ClientToScreen", wt.BOOL, wt.HWND, ct.POINTER(wt.POINT)),
+            ("MonitorFromWindow", wt.HANDLE, wt.HWND, wt.DWORD),
+            ("GetMonitorInfoW", wt.BOOL, wt.HANDLE, ct.POINTER(MonitorInfo)),
+            ("GetForegroundWindow", wt.HWND),
+            ("GetWindow", wt.HWND, wt.HWND, wt.UINT),
+            ("GetWindowRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT)),
+            ("WindowFromPoint", wt.HWND, wt.POINT),
+            ("GetAncestor", wt.HWND, wt.HWND, wt.UINT),
+            ("GetCursorPos", wt.BOOL, ct.POINTER(wt.POINT)),
+            ("SetCursorPos", wt.BOOL, ct.c_int, ct.c_int),
+            ("GetAsyncKeyState", wt.SHORT, ct.c_int),
+            ("SendInput", wt.UINT, wt.UINT, ct.POINTER(Input), ct.c_int),
+            ("GetThreadDpiAwarenessContext", ct.c_void_p),
+            ("AreDpiAwarenessContextsEqual", wt.BOOL, ct.c_void_p, ct.c_void_p),
+        )
+        for name, result, *args in signatures:
+            self._bind(self.user, name, result, *args)
+
+    @staticmethod
+    def _bind(dll, name, result, *args):
+        function = getattr(dll, name)
+        function.argtypes = args
+        function.restype = result
+
+    def title(self, hwnd):
+        title = ct.create_unicode_buffer(512)
+        self.user.GetWindowTextW(hwnd, title, len(title))
+        return title.value.strip().casefold()
+
+    def identity(self, hwnd):
+        pid = wt.DWORD()
+        thread = self.user.GetWindowThreadProcessId(hwnd, ct.byref(pid))
+        return thread, pid.value
+
+    def find_game(self):
+        found = []
+
+        @self.enum_callback
+        def visit(hwnd, _):
+            if self.user.IsWindowVisible(hwnd) and self.title(hwnd) == WINDOW_TITLE:
+                found.append(hwnd)
+            return True
+
+        if not self.user.EnumWindows(visit, 0):
+            raise ct.WinError(ct.get_last_error())
+        if len(found) != 1:
+            raise RuntimeError(f"Expected one Epic Seven window, found {len(found)}")
+        return found[0]
+
+    def cloaked(self, hwnd):
+        value = wt.DWORD()
+        if self.dwm.DwmGetWindowAttribute(hwnd, 14, ct.byref(value), ct.sizeof(value)) != 0:
+            return False
+        return bool(value.value)
+
+    def client_region(self, hwnd):
+        if not self.user.AreDpiAwarenessContextsEqual(
+                self.user.GetThreadDpiAwarenessContext(), PMV2):
+            raise RuntimeError("Window measurements require per-monitor V2 DPI awareness")
+        if (self.title(hwnd) != WINDOW_TITLE or not self.user.IsWindowVisible(hwnd) or
+                self.user.IsIconic(hwnd) or self.cloaked(hwnd)):
+            raise RuntimeError("Epic Seven is closed, minimized, or hidden")
+        rect, origin = wt.RECT(), wt.POINT()
+        if not (self.user.GetClientRect(hwnd, ct.byref(rect)) and
+                self.user.ClientToScreen(hwnd, ct.byref(origin))):
+            raise ct.WinError(ct.get_last_error())
+        w, h = rect.right, rect.bottom
+        # A desktop crop crossing monitors can include off-screen pixels.
+        info = MonitorInfo(size=ct.sizeof(MonitorInfo))
+        monitor = self.user.MonitorFromWindow(hwnd, 0)
+        if not monitor or not self.user.GetMonitorInfoW(monitor, ct.byref(info)):
+            raise RuntimeError("Epic Seven must be entirely on one monitor")
+        bounds = info.monitor
+        if not (bounds.left <= origin.x <= bounds.right - w and
+                bounds.top <= origin.y <= bounds.bottom - h):
+            raise RuntimeError("Epic Seven must be entirely on one monitor")
+        return origin.x, origin.y, w, h
+
+    def foreground(self, hwnd):
+        return self.user.GetForegroundWindow() == hwnd
+
+    def unobscured(self, hwnd, region):
+        # GW_HWNDPREV walks windows above the target in Z order.
+        seen = {hwnd}
+        while other := self.user.GetWindow(hwnd, 3):
+            if other in seen:
+                return False
+            seen.add(other)
+            hwnd = other
+            if (self.user.IsWindowVisible(other) and not self.user.IsIconic(other)
+                    and not self.cloaked(other)):
+                rect = wt.RECT()
+                if not self.user.GetWindowRect(other, ct.byref(rect)) or _overlaps(rect, region):
+                    return False
+        return True
+
+    def capture(self, region):
+        from PIL import ImageGrab
+        x, y, w, h = region
+        image = ImageGrab.grab((x, y, x + w, y + h), all_screens=True,
+                               include_layered_windows=True)
+        return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+
+    def owns_point(self, hwnd, point):
+        target = self.user.WindowFromPoint(wt.POINT(*point))
+        return bool(target and self.user.GetAncestor(target, 2) == hwnd)  # GA_ROOT
+
+    def cursor(self):
+        point = wt.POINT()
+        if not self.user.GetCursorPos(ct.byref(point)):
+            raise ct.WinError(ct.get_last_error())
+        return point.x, point.y
+
+    def move(self, point):
+        if not self.user.SetCursorPos(*point):
+            raise ct.WinError(ct.get_last_error())
+
+    def key_down(self, key):
+        return bool(self.user.GetAsyncKeyState(key) & 0x8000)
+
+    def buttons(self, *flags):
+        events = (Input * len(flags))(*(Input(0, MouseInput(flags=flag)) for flag in flags))
+        return self.user.SendInput(len(events), events, ct.sizeof(Input))
+
+
+class WindowsBackend:
+    label = "Windows 11"
+    supports_stream = False
+    measured_geometry = True
+    stop_hint = "Switch to Epic Seven within 10 seconds. Hold Esc to stop."
+    live_supported = False
+
+    def __init__(self, api=None):
+        self.api = Win32() if api is None else api
+        self.hwnd = None
+        self.identity = None
+        self.region = None
+
+    def setup_window(self, region, stop_check, log):
+        stop_check()
+        if self.hwnd is None:
+            self.hwnd = self.api.find_game()
+            self.identity = self.api.identity(self.hwnd)
+        measured = self.api.client_region(self.hwnd)
+        _, _, width, height = measured
+        if width < 960 or height < 540 or abs(width * 9 / (height * 16) - 1) > .02:
+            raise RuntimeError("Use a 16:9 Epic Seven window of at least 960×540")
+        if not self.api.foreground(self.hwnd):
+            log(f"Switch to Epic Seven within {HANDOFF_SECONDS} seconds and leave its shop visible")
+            deadline = time.monotonic() + HANDOFF_SECONDS
+            while not self.api.foreground(self.hwnd) and time.monotonic() < deadline:
+                stop_check()
+                time.sleep(.1)
+        stop_check()
+        self.capture_frame(measured)
+        self.region = measured
+        log(f"Verified Epic Seven client pixels {measured}")
+        return measured
+
+    def _verify(self, region):
+        if (self.hwnd is None or not all(self.identity) or
+                self.api.identity(self.hwnd) != self.identity):
+            raise RuntimeError("The selected Epic Seven window disappeared or was replaced")
+        if not self.api.foreground(self.hwnd):
+            raise RuntimeError("Epic Seven must be the foreground window")
+        if self.api.client_region(self.hwnd) != region:
+            raise RuntimeError("Epic Seven moved or changed size; recheck window setup")
+        if not self.api.unobscured(self.hwnd, region):
+            raise RuntimeError("Another window overlaps Epic Seven")
+
+    def capture_frame(self, region):
+        self._verify(region)
+        frame = self.api.capture(region)
+        self._verify(region)
+        if frame.shape != (region[3], region[2], 3) or float(cv2.meanStdDev(frame)[1].mean()) < 8:
+            raise RuntimeError("Epic Seven capture is blank or has unexpected dimensions")
+        return frame
+
+    def stop_pressed(self):
+        return self.api.key_down(0x1B)  # VK_ESCAPE
+
+    @contextmanager
+    def _run_lock(self):
+        import msvcrt
+
+        directory = state_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        # Windows releases a byte-range lock when the owning process closes.
+        with (directory / "active-run.lock").open("a+b") as handle:
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as err:
+                raise RuntimeError("Could not lock the run state; another session may be active") from err
+            yield
+
+    def acquire_run(self):
+        return self._run_lock()

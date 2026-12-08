@@ -19,7 +19,7 @@ fi
 # Archive only the Linux runtime, tests, assets, and packaging files.
 tar -czf "$archive" -C "$project_dir" \
   LICENSE README.md \
-  secret_shop_gui.py linux_shop.py run_policy.py wayland_cycle.py window_setup.py \
+  secret_shop_gui.py desktop_backend.py shop_vision.py linux_shop.py run_policy.py wayland_cycle.py window_setup.py \
   continuous_capture.py pipewire_helper.py session_history.py stop_shop.py \
   tests/test_run_policy.py tests/test_window_geometry.py tests/test_recognition.py \
   tests/test_session_history.py \

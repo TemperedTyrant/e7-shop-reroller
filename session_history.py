@@ -3,6 +3,7 @@ import csv
 import json
 import os
 import sqlite3
+import sys
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,11 +12,19 @@ from pathlib import Path
 APP_NAME = "e7-shop-reroller"
 
 
+def _windows_data_dir():
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / APP_NAME
+
+
 def config_path():
+    if sys.platform == "win32":
+        return _windows_data_dir() / "settings.json"
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / APP_NAME / "settings.json"
 
 
 def history_path():
+    if sys.platform == "win32":
+        return _windows_data_dir() / "history.sqlite3"
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / APP_NAME / "history.sqlite3"
 
 

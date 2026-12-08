@@ -37,17 +37,18 @@ Supervise all live runs. GNOME Wayland and X11 are not supported.
    Keep the whole folder together.
 2. Open the Secret Shop at the top of the list. Use a 16:9 game window with at
    least 960×540 client pixels, entirely on one monitor.
-3. Run **Window setup & calibration… → Test Window Setup** and switch to
-   Epic Seven within 10 seconds. Keep the game in front, with overlays closed.
-4. Run **Test scan (read-only)** and switch back to Epic Seven. Check the log
+3. Run **Window setup & calibration… → Test Window Setup**. The app restores
+   and activates Epic Seven. If Windows blocks activation, follow the log's
+   prompt to switch manually. Keep overlays closed.
+4. Run **Test scan (read-only)**. Check the log
    and annotated screenshot for the expected offers. An empty list can be valid
    if the selected items are absent from the top half.
 5. For a supervised live run, set a spending limit and use **Start run**.
-   Switch to Epic Seven again. Hold **Esc** to stop. If you resume a paused
-   session from the app, switch back to Epic Seven when prompted.
+   The app activates Epic Seven at start and when you resume from a pause.
+   Hold **Esc** to stop.
 
-Windows measures the game's current client area in physical pixels. The test
-leaves the game window in place. Covering, moving, minimizing, resizing, or
+Windows measures the game's current client area in physical pixels. It uses
+the existing window size and position. Covering, moving, minimizing, resizing, or
 switching away from the game prevents further automation until the applicable
 window checks pass. Launch both programs as your standard user.
 

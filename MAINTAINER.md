@@ -36,6 +36,8 @@ The preview uses the standard per-user data directory for settings and history.
 
 Before approving Windows live support, exercise the window setup and read-only
 scan against the real PC client at 1280×720 and on a scaled secondary monitor.
+Start from the reroller's foreground window and verify Epic Seven activates from
+both the background and the minimized state. Check multiple consecutive refreshes.
 Verify that switching away, opening an overlay, and resizing prevent input in
 a supervised session. Then confirm the billed refresh limit, purchase
 verification, and exported session details with a small supervised run.

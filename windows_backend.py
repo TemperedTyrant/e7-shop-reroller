@@ -12,6 +12,10 @@ from session_history import state_dir
 
 WINDOW_TITLE = "epic seven"
 HANDOFF_SECONDS = 10
+SW_RESTORE = 9
+POINTER_SETTLE = .06
+BUTTON_HOLD = .09
+DRAG_STEP_DELAY = .035
 VK_LBUTTON = 0x01
 VK_ESCAPE = 0x1B
 PMV2 = -4
@@ -70,6 +74,8 @@ class Win32:
             ("MonitorFromWindow", wt.HANDLE, wt.HWND, wt.DWORD),
             ("GetMonitorInfoW", wt.BOOL, wt.HANDLE, ct.POINTER(MonitorInfo)),
             ("GetForegroundWindow", wt.HWND),
+            ("SetForegroundWindow", wt.BOOL, wt.HWND),
+            ("ShowWindowAsync", wt.BOOL, wt.HWND, ct.c_int),
             ("GetWindow", wt.HWND, wt.HWND, wt.UINT),
             ("GetWindowRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT)),
             ("WindowFromPoint", wt.HWND, wt.POINT),
@@ -145,7 +151,12 @@ class Win32:
         return origin.x, origin.y, w, h
 
     def foreground(self, hwnd):
-        return self.user.GetForegroundWindow() == hwnd
+        return self.user.GetForegroundWindow() == hwnd and not self.user.IsIconic(hwnd)
+
+    def activate(self, hwnd):
+        if self.user.IsIconic(hwnd):
+            self.user.ShowWindowAsync(hwnd, SW_RESTORE)
+        self.user.SetForegroundWindow(hwnd)
 
     def unobscured(self, hwnd, region):
         # GW_HWNDPREV walks windows above the target in Z order.
@@ -195,7 +206,8 @@ class WindowsBackend:
     label = "Windows 11"
     supports_stream = False
     measured_geometry = True
-    stop_hint = f"Switch to Epic Seven within {HANDOFF_SECONDS} seconds. Hold Esc to stop."
+    require_settle = True
+    stop_hint = "Epic Seven will be brought forward. Hold Esc to stop."
 
     def __init__(self, api=None):
         self.api = Win32() if api is None else api
@@ -208,28 +220,49 @@ class WindowsBackend:
         if self.hwnd is None:
             self.hwnd = self.api.find_game()
             self.identity = self.api.identity(self.hwnd)
+        self._focus_window(stop_check, log)
         measured = self.api.client_region(self.hwnd)
         if self.region is not None and measured != self.region:
             raise RuntimeError("Epic Seven moved or changed size; start a new session")
         _, _, width, height = measured
         if width < 960 or height < 540 or abs(width * 9 / (height * 16) - 1) > .02:
             raise RuntimeError("Use a 16:9 Epic Seven window of at least 960×540")
-        if not self.api.foreground(self.hwnd):
-            log(f"Switch to Epic Seven within {HANDOFF_SECONDS} seconds and leave its shop visible")
-            deadline = time.monotonic() + HANDOFF_SECONDS
-            while not self.api.foreground(self.hwnd) and time.monotonic() < deadline:
-                stop_check()
-                time.sleep(.1)
         stop_check()
         self.capture_frame(measured)
         self.region = measured
         log(f"Verified Epic Seven client pixels {measured}")
         return measured
 
-    def _verify(self, region):
+    def _focus_window(self, stop_check, log):
+        self._verify_identity()
+        if self.api.foreground(self.hwnd):
+            return
+        # The caller is usually the foreground app after Start, Test, or Resume.
+        # Allow an asynchronously restored window time to become active.
+        for _ in range(5):
+            stop_check()
+            self._verify_identity()
+            self.api.activate(self.hwnd)
+            time.sleep(.12)
+            if self.api.foreground(self.hwnd):
+                log("Epic Seven activated and verified as the foreground window")
+                return
+        log(f"Windows denied automatic focus. Switch to Epic Seven within {HANDOFF_SECONDS} seconds.")
+        deadline = time.monotonic() + HANDOFF_SECONDS
+        while not self.api.foreground(self.hwnd):
+            stop_check()
+            self._verify_identity()
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Epic Seven must be the foreground window")
+            time.sleep(.1)
+
+    def _verify_identity(self):
         if (self.hwnd is None or not all(self.identity) or
                 self.api.identity(self.hwnd) != self.identity):
             raise RuntimeError("The selected Epic Seven window disappeared or was replaced")
+
+    def _verify(self, region):
+        self._verify_identity()
         if not self.api.foreground(self.hwnd):
             raise RuntimeError("Epic Seven must be the foreground window")
         if self.api.client_region(self.hwnd) != region:
@@ -266,13 +299,15 @@ class WindowsBackend:
         if self.api.cursor() != point:
             raise RuntimeError(f"Pointer did not stay at {point}")
 
-    def _press(self, *events):
+    def _press_at(self, point, stop_check):
+        self._move_verified(point, stop_check)
+        time.sleep(POINTER_SETTLE)
+        self._verify_target(point, stop_check)
+        if self.api.cursor() != point:
+            raise RuntimeError(f"Pointer did not stay at {point}")
         if self.api.key_down(VK_LBUTTON):
             raise RuntimeError("Release the left mouse button before continuing")
-        sent = self.api.buttons(*events)
-        if sent != len(events):
-            if sent:
-                self._release()
+        if self.api.buttons(LEFT_DOWN) != 1:
             raise RuntimeError("Windows rejected mouse input. Use a standard-user game session.")
 
     def _release(self):
@@ -280,21 +315,30 @@ class WindowsBackend:
             raise RuntimeError("Windows rejected mouse release. Release the button manually.")
 
     def click(self, point, stop_check):
-        self._move_verified(point, stop_check)
-        self._press(LEFT_DOWN, LEFT_UP)
+        # The game polls input across frames. A single down/up batch can be missed.
+        self._press_at(point, stop_check)
+        try:
+            time.sleep(BUTTON_HOLD)
+            self._verify_target(point, stop_check)
+            if self.api.cursor() != point:
+                raise RuntimeError("Pointer moved during the shop click")
+        finally:
+            self._release()
 
     def drag(self, start, end, stop_check):
         self._verify_target(end, stop_check)
-        self._move_verified(start, stop_check)
-        self._press(LEFT_DOWN)
+        self._press_at(start, stop_check)
         point = start
         try:
+            time.sleep(BUTTON_HOLD)
             for step in range(1, 13):
-                time.sleep(.02)
+                time.sleep(DRAG_STEP_DELAY)
                 if self.api.cursor() != point:
                     raise RuntimeError("Pointer moved during the shop drag")
                 point = tuple(round(a + (b - a) * step / 12) for a, b in zip(start, end))
                 self._move_verified(point, stop_check)
+            time.sleep(POINTER_SETTLE)
+            self._verify_target(end, stop_check)
         finally:
             # Release even on cancellation or a focus change after button-down.
             self._release()

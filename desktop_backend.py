@@ -19,6 +19,7 @@ class LinuxBackend:
     label = "KDE Plasma · Wayland"
     supports_stream = True
     measured_geometry = False
+    require_settle = False
     stop_hint = "Keep the Pause/Resume shortcut accessible."
 
     def setup_window(self, region, stop_check, log):

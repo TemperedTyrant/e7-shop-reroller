@@ -286,34 +286,38 @@ class Runner:
         diff = cv2.absdiff(before[roi], after[roi])
         return float(cv2.mean(diff)[0] + cv2.mean(diff)[1] + cv2.mean(diff)[2]) / 3
 
-    def wait_for_change(self, before, label, timeout=2.5):
-        """Wait for the visual transition instead of sampling an early frame.
-
-        Fast PipeWire frames expose intermediate animation states that were
-        previously hidden by Spectacle's ~440ms capture overhead.
-        """
+    def wait_for_change(self, before, label, timeout=2.5, accept_frame=None):
+        """Wait for visual evidence of the transition before sending the next input."""
         deadline = time.monotonic() + timeout
         strongest = 0.0
+        previous = None
+        stable = 0
+        required = 3 if self.backend.require_settle else 1
         while True:
             self.check()
             after = self.raw(label)
             score = self.changed(before, after)
             strongest = max(strongest, score)
-            if score >= self.s["min_change"]:
-                self.log(f"{label}: screen-change score={score:.1f}")
-                return after
+            if score >= self.s["min_change"] and (accept_frame is None or accept_frame(after)):
+                stable = stable + 1 if previous is not None and self.changed(previous, after) < 2.5 else 1
+                previous = after
+                if stable >= required:
+                    self.log(f"{label}: screen-change score={score:.1f}")
+                    return after
+            else:
+                previous, stable = None, 0
             if time.monotonic() >= deadline:
-                raise RuntimeError(f"Expected {label} change not detected within "
+                raise RuntimeError(f"Expected {label} change not verified within "
                                    f"{timeout:.1f}s (best score={strongest:.1f})")
-            self.pause(.06)
+            self.pause(.12 if self.backend.require_settle else .06)
 
     def wait_for_shop_still(self, phase, timeout=1.5):
         """Let item rows settle after refresh/drag before trusting matching.
 
-        PipeWire may deliver a new frame within ~7ms while the shop's list is
-        still moving. Inspect just the item/icon column, where we match.
+        Fast capture can return a frame while the shop's list is still
+        moving. Inspect the item/icon column, where we match.
         """
-        if self.stream is None:
+        if self.stream is None and not self.backend.require_settle:
             return
         _, _, w, h = self.s["region"]
         ys = slice(round(h*.10), round(h*.91))
@@ -329,7 +333,10 @@ class Runner:
             if stable >= 2:
                 return
             previous = current
-        self.log(f"{phase}: item column did not settle within {timeout:.1f}s; retrying scan rather than assuming no items")
+        reason = f"{phase}: item column did not settle within {timeout:.1f}s"
+        if self.backend.require_settle:
+            raise RuntimeError(reason)
+        self.log(f"{reason}; retrying scan rather than assuming no items")
 
     def buy_button_state(self, frame, target):
         """Read the brightness of the Buy label: white=available, dim=0/1.
@@ -416,7 +423,7 @@ class Runner:
                       if .40*w < hit["x"] < .54*w and .05*h < hit["y"] < .90*h]
         self.log(f"{name} pass 0: {json.dumps(candidates)}")
         if not candidates:
-            if self.stream is None:
+            if self.stream is None and not self.backend.require_settle:
                 return
             # One cheap delayed retry protects against a fleeting animation
             # frame, especially immediately after refresh/scroll transitions.
@@ -484,7 +491,10 @@ class Runner:
                 self.backend.drag(start, end, self.check)
             finally:
                 self.timings["scroll"] += time.perf_counter() - started
-            self.pause(0.5 if self.s["speed"] == "balanced" else 0.3)
+            delay = 0.5 if self.s["speed"] == "balanced" else 0.3
+            if self.backend.require_settle:
+                delay = max(.5, self.s["delay"])
+            self.pause(delay)
 
     def refresh(self):
         x, y, w, h = self.s["region"]
@@ -493,12 +503,22 @@ class Runner:
             return
         if not can_refresh(self.counts["refreshes"], self.s["limit_mode"], self.s["limit_value"]):
             raise Cancelled("Skystone limit reached before refreshing")
-        before = self.latest_frame if self.latest_frame is not None else self.raw("before-refresh")
+        before = self.latest_frame
+        if self.backend.require_settle:
+            self.wait_for_shop_still("before-refresh")
+            before = self.raw("before-refresh")
+        elif before is None:
+            before = self.raw("before-refresh")
         self.save_frame("before-refresh", before)
         self.click((x + round(w*.20), y + round(h*.90)))
         after = self.wait_for_change(before, "refresh-dialog")
         self.click((x + round(w*.58), y + round(h*.65)))
-        done = self.wait_for_change(after, "after-refresh", timeout=3.0)
+        # Compare the shop behind the dialog with the pre-refresh shop. On
+        # Windows a fast screenshot can see the dismiss animation first.
+        accept_frame = None
+        if self.backend.require_settle:
+            accept_frame = lambda frame: self.shop_overlay_closed(before, frame)
+        self.wait_for_change(after, "after-refresh", timeout=3.0, accept_frame=accept_frame)
         self.counts["refreshes"] += 1
         self.publish_stats()
 
@@ -566,6 +586,8 @@ class Runner:
                     try:
                         if self.cycle_id > 1:
                             self.wait_for_shop_still("after-refresh")
+                        elif self.backend.require_settle:
+                            self.wait_for_shop_still("before-first-scan")
                         self.shop_half("top")
                         self.checkpoint()
                         self.scroll(True)
@@ -1305,7 +1327,7 @@ class App:
             ttk.Entry(cell, textvariable=variable, width=9, state=state).pack(pady=(4, 0))
         if self.backend.measured_geometry:
             ttk.Label(panel, text="Set the game to windowed 16:9 (960×540 or larger).\n"
-                                 "Switch to Epic Seven when the test asks.",
+                                 "The app brings Epic Seven to the foreground.",
                       style="Muted.TLabel").pack(anchor="w", pady=(15, 0))
         else:
             ttk.Label(panel, text="The game is automatically moved and resized at startup.",

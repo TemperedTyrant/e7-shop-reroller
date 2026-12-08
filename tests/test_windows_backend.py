@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 try:
     import numpy as np
@@ -27,10 +27,11 @@ class FakeDesktop:
     pressed = False
     cursor_pos = (0, 0)
     blank = False
-    partial = False
+    can_activate = True
 
     def __init__(self):
         self.events = []
+        self.activation_requests = []
 
     def find_game(self):
         return 42
@@ -43,6 +44,11 @@ class FakeDesktop:
 
     def foreground(self, hwnd):
         return self.active
+
+    def activate(self, hwnd):
+        self.activation_requests.append(hwnd)
+        if self.can_activate:
+            self.active = True
 
     def unobscured(self, hwnd, region):
         return self.clear
@@ -73,7 +79,7 @@ class FakeDesktop:
 
     def buttons(self, *events):
         self.events.append(events)
-        return 1 if self.partial else len(events)
+        return len(events)
 
 
 @unittest.skipIf(np is None, "OpenCV and NumPy required")
@@ -90,7 +96,9 @@ class WindowsBackendTest(unittest.TestCase):
         self.backend.click(self.point, lambda: None)
 
     def test_read_only_setup_and_recognition_on_negative_origin_monitor(self):
+        self.api.active = False
         measured = self.setup_game()
+        self.assertEqual(self.api.activation_requests, [42])
         self.assertEqual(measured, self.api.region)
         with TemporaryDirectory() as directory:
             output = Path(directory) / "détection.png"
@@ -122,6 +130,16 @@ class WindowsBackendTest(unittest.TestCase):
             self.assertEqual([event["item"] for event in runner.shop_events], ["covenant"])
             self.assertTrue((runner.folder / "cycle-0001-top-pass-0.png").is_file())
             self.assertEqual(self.api.events, [])
+
+    def test_focus_denied_stops_before_capture_or_input(self):
+        self.api.active = False
+        self.api.can_activate = False
+        with patch("windows_backend.HANDOFF_SECONDS", 0), patch(
+                "windows_backend.time.sleep"), patch.object(self.api, "capture") as capture:
+            with self.assertRaisesRegex(RuntimeError, "foreground"):
+                self.setup_game()
+        capture.assert_not_called()
+        self.assertEqual(self.api.events, [])
 
     def test_rejects_unsupported_or_blank_window(self):
         for region, blank, error in [
@@ -168,7 +186,7 @@ class WindowsBackendTest(unittest.TestCase):
                 self.click()
         self.assertEqual(self.api.events, [self.point, self.point])
         self.click()
-        self.assertEqual(self.api.events[-2:], [self.point, (0x2, 0x4)])
+        self.assertEqual(self.api.events[-3:], [self.point, (0x2,), (0x4,)])
 
     def test_capture_rechecks_focus_after_grab(self):
         self.setup_game()
@@ -195,12 +213,29 @@ class WindowsBackendTest(unittest.TestCase):
                 self.click()
         self.assertEqual(self.api.events, [self.point])
 
-    def test_partial_click_releases_button(self):
+    def test_click_holds_button_across_frames(self):
         self.setup_game()
-        self.api.partial = True
-        with self.assertRaisesRegex(RuntimeError, "rejected mouse input"):
+
+        def sleep(seconds):
+            if seconds == windows_backend.BUTTON_HOLD:
+                self.assertEqual(self.api.events, [self.point, (0x2,)])
+
+        with patch("windows_backend.time.sleep", side_effect=sleep) as delay:
             self.click()
-        self.assertEqual(self.api.events, [self.point, (0x2, 0x4), (0x4,)])
+        self.assertIn(unittest.mock.call(windows_backend.BUTTON_HOLD), delay.call_args_list)
+        self.assertEqual(self.api.events, [self.point, (0x2,), (0x4,)])
+
+    def test_click_releases_button_when_cancelled_while_held(self):
+        self.setup_game()
+
+        def stop():
+            if (0x2,) in self.api.events:
+                raise InterruptedError("user stopped")
+
+        with patch("windows_backend.time.sleep"):
+            with self.assertRaises(InterruptedError):
+                self.backend.click(self.point, stop)
+        self.assertEqual(self.api.events, [self.point, (0x2,), (0x4,)])
 
     def test_drag_releases_button_on_cancellation(self):
         self.setup_game()
@@ -213,6 +248,42 @@ class WindowsBackendTest(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 self.backend.drag(self.point, (-800, 500), stop)
         self.assertEqual(self.api.events, [self.point, (0x2,), (0x4,)])
+
+    def test_refresh_waits_for_stable_dialog_and_reopened_shop(self):
+        from secret_shop_gui import Runner
+
+        before = np.full((60, 100, 3), 100, dtype=np.uint8)
+        transient = np.full_like(before, 120)
+        dialog = np.full_like(before, 40)
+        reopening = np.full_like(before, 65)
+        shop = before.copy()
+        shop[25:45, 40:70] = 160
+        with TemporaryDirectory() as directory, patch(
+                "secret_shop_gui.run_history_dir", return_value=Path(directory)):
+            runner = Runner({"region": (0, 0, 100, 60), "live": True,
+                             "limit_mode": "refreshes", "limit_value": 1, "min_change": 8},
+                            lambda _: None, threading.Event(), lambda _: None,
+                            backend=self.backend)
+            runner.save_frame = Mock()
+            runner.wait_for_shop_still = Mock()
+            runner.pause = Mock()
+            runner.latest_frame = dialog  # A stale frame must not become the baseline.
+            runner.raw = Mock(side_effect=[
+                before, transient, before, dialog, dialog, dialog,
+                reopening, reopening, reopening, shop, shop, shop,
+            ])
+
+            def click(point):
+                count = 1 if point == (20, 54) else 6
+                self.assertEqual(runner.raw.call_count, count)
+
+            runner.click = Mock(side_effect=click)
+            runner.refresh()
+
+        self.assertEqual(runner.click.call_count, 2)
+        self.assertEqual(runner.raw.call_count, 12)
+        self.assertEqual(runner.counts["refreshes"], 1)
+        runner.wait_for_shop_still.assert_called_once_with("before-refresh")
 
     @unittest.skipUnless(sys.platform == "win32", "requires Windows")
     def test_native_abi_and_run_lock(self):

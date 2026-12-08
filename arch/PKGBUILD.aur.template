@@ -27,7 +27,7 @@ package() {
   local appdir="${pkgdir}/usr/share/e7-shop-reroller"
   install -d "${appdir}" "${appdir}/assets" "${appdir}/assets/gui"
   local script
-  for script in secret_shop_gui.py linux_shop.py run_policy.py wayland_cycle.py \
+  for script in secret_shop_gui.py desktop_backend.py shop_vision.py linux_shop.py run_policy.py wayland_cycle.py \
                 window_setup.py continuous_capture.py pipewire_helper.py \
                 session_history.py stop_shop.py; do
     install -m644 "${source_root}/${script}" "${appdir}/${script}"

@@ -18,6 +18,70 @@ tests require OpenCV; if missing, they report **skipped**. A GitHub Actions job
 installs these dependencies before running the complete suite. Manual live
 testing is still required for KWin, PipeWire, clicking, and actual game animations.
 
+## Build the Windows x64 executable
+
+Use x64 Python 3.12 on Windows 11 with Tkinter installed. Clone or extract the
+source tree, then run the following from its root in PowerShell:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r windows/requirements.txt
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
+.\windows\build.ps1 -Python .\.venv\Scripts\python.exe
+```
+
+The executable is `dist/E7-Shop-Reroller/E7-Shop-Reroller.exe`. PyInstaller's
+`--onedir` mode keeps the executable and its bundled runtime and assets in
+one folder. The build launches the executable for a smoke test of Tk, the Win32
+bindings, and recognition assets, then packages the folder and project license
+as `dist/E7-Shop-Reroller-windows-x64.zip`. Distribute the ZIP so the runtime
+and assets reach users with the EXE. The **Windows preview** workflow uses
+the same build script and uploads its output as an Actions artifact.
+
+Windows live tests with the PC client covered foreground activation,
+Covenant Bookmark and Friendship Point purchasing, and the full 10-refresh
+limit with 11 shops reviewed. On a clean Windows 11 x64 machine, extract the
+ZIP and verify startup as a standard user. For additional live coverage, test
+a minimized game, a scaled secondary monitor, and Mystic Medal purchases.
+Verify that focus loss, overlays, and resizing stop game input.
+
+## Publish the Windows ZIP with a release
+
+1. Merge the Windows changes and the unreleased changelog entry before tagging.
+   The **Prepare and publish version** workflow below creates the version tag and
+   publishes the Arch assets. It does not attach a Windows ZIP.
+2. Build and smoke-test the Windows ZIP using that exact tag, for example
+   `git switch --detach v1.2.0` in a clean checkout. If using the **Windows preview**
+   workflow for the tagged build, verify the run's source commit matches the tag
+   before downloading its artifact.
+3. Review bundled third-party license notices before distribution. If using
+   Authenticode signing, sign before creating the final ZIP and calculating its
+   checksum. The current build script produces an unsigned executable. Windows
+   may warn about an unrecognized executable or block it under Smart App Control.
+4. Generate the Windows checksum beside the ZIP, keeping it separate from
+   Arch's `package.sha256`:
+
+   ```powershell
+   $zip = 'dist/E7-Shop-Reroller-windows-x64.zip'
+   $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+   "$hash  E7-Shop-Reroller-windows-x64.zip" |
+       Set-Content -Encoding ascii 'dist/windows.sha256'
+   ```
+
+5. Attach the ZIP and `windows.sha256` to the matching GitHub Release. If the
+   repository uses immutable releases, stage both platforms' assets on a draft
+   before publishing. That requires changing the current Arch-first workflow.
+   Verify that both platforms' downloads appear under **Assets** and that the
+   published tag exposes the corresponding source.
+
+### One executable file
+
+The current portable ZIP contains a real Windows EXE and needs no installer.
+Shipping a single, standalone EXE would require a separate PyInstaller
+`--onefile` build. It extracts its dependencies to a temporary folder at
+startup. Smoke-test that build, including first launch and assets, before
+publishing it as a separate download.
+
 ## Arch release builds (GitHub Actions)
 
 **To publish a new version**, first add its release notes to `CHANGELOG.md`

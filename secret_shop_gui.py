@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E7 Shop Reroller: KDE Wayland desktop controller."""
+"""E7 Shop Reroller: Desktop controller."""
 import base64
 import json
 import os
@@ -17,9 +17,8 @@ from tkinter import ttk, messagebox, filedialog
 import cv2
 import numpy as np
 
-from wayland_cycle import drag, position_cursor, scan, ydo
-from linux_shop import capture, detect
-from window_setup import setup_window
+from desktop_backend import desktop_backend
+from shop_vision import ITEMS, detect, prepared_template, read_image, scan, write_image
 from run_policy import (DROP_RATES, SLOTS_PER_SHOP, can_refresh,
                         expected_appearances, recognition_scale, format_duration)
 from session_history import (load_settings, save_settings, record_session, totals,
@@ -81,7 +80,8 @@ class HoverTip:
 
 
 class Runner:
-    def __init__(self, settings, log, stopped, on_stats, on_region=lambda region: None):
+    def __init__(self, settings, log, stopped, on_stats, on_region=lambda region: None, backend=None):
+        self.backend = desktop_backend() if backend is None else backend
         self.s = settings
         self.log = log
         self.stopped = stopped
@@ -93,6 +93,7 @@ class Runner:
         self.counts["friendship"] = 0
         self.cycle_id = 0
         self.latest_frame = None
+        self.shop_still = False
         self.shops_reviewed = 0
         self.stream = None
         self.pause_requested = threading.Event()
@@ -128,10 +129,11 @@ class Runner:
 
     def save_frame(self, name, frame):
         if self.s["detailed"]:
-            cv2.imwrite(str(self.folder / f"cycle-{self.cycle_id:04d}-{name}.png"), frame)
+            write_image(self.folder / f"cycle-{self.cycle_id:04d}-{name}.png", frame)
 
     def check(self):
-        if self.stopped.is_set() or (self.folder / "STOP").exists():
+        if (self.stopped.is_set() or (self.folder / "STOP").exists() or
+                (self.s["live"] and self.backend.stop_pressed())):
             raise Cancelled("Stopped by user")
 
     def checkpoint(self):
@@ -139,8 +141,11 @@ class Runner:
         self.check()
         if self.pause_requested.is_set() or (self.folder / "PAUSE").exists():
             self.intervene("Paused by user. Resume to continue, or Stop to end the run.")
+            if self.backend.measured_geometry:
+                self.backend.setup_window(self.s["region"], self.check, self.log)
 
     def intervene(self, reason):
+        self.shop_still = False
         self.pause_reason = reason
         self.resume_requested.clear()
         resume_marker = self.folder / "RESUME"
@@ -216,11 +221,10 @@ class Runner:
         self.check()
         self.log(f"Click target {point}")
         if self.s["live"]:
+            self.shop_still = False
             started = time.perf_counter()
             try:
-                position_cursor(point, stop_check=self.check)
-                self.check()
-                ydo("click", "0xC0")
+                self.backend.click(point, self.check)
             finally:
                 self.timings["cursor"] += time.perf_counter() - started
             self.pause(self.s["delay"])
@@ -250,7 +254,7 @@ class Runner:
             self.log(f"Timing {name}: capture={capture_ms}ms, matching={result['match_ms']}ms")
             return result
         path = self.folder / f"cycle-{self.cycle_id:04d}-{name}.png" if self.s["detailed"] else None
-        result = scan(self.s["region"], self.s["threshold"],
+        result = scan(self.backend.capture_frame, self.s["region"], self.s["threshold"],
                       path, selected=self.s["items"], scales=self.s["scales"],
                       include_frame=True, shop_icon_column=True)
         self.latest_frame = result["frame"]
@@ -270,15 +274,7 @@ class Runner:
             self.save_frame(name, cropped)
             self.latest_frame = cropped
             return cropped
-        from tempfile import TemporaryDirectory
-        with TemporaryDirectory(prefix="e7-state-") as folder:
-            path = Path(folder) / "s.png"
-            capture(path)
-            frame = cv2.imread(str(path))
-        x, y, w, h = self.s["region"]
-        if frame is None or x + w > frame.shape[1] or y + h > frame.shape[0]:
-            raise RuntimeError("Captured game bounds changed; stopping")
-        cropped = frame[y:y+h, x:x+w]
+        cropped = self.backend.capture_frame(self.s["region"])
         self.timings["capture"] += time.perf_counter() - started
         self.frames_captured += 1
         self.save_frame(name, cropped)
@@ -293,50 +289,60 @@ class Runner:
         diff = cv2.absdiff(before[roi], after[roi])
         return float(cv2.mean(diff)[0] + cv2.mean(diff)[1] + cv2.mean(diff)[2]) / 3
 
-    def wait_for_change(self, before, label, timeout=2.5):
-        """Wait for the visual transition instead of sampling an early frame.
-
-        Fast PipeWire frames expose intermediate animation states that were
-        previously hidden by Spectacle's ~440ms capture overhead.
-        """
+    def wait_for_change(self, before, label, timeout=2.5, accept_frame=None):
+        """Wait for visual evidence of the transition before sending the next input."""
         deadline = time.monotonic() + timeout
         strongest = 0.0
+        previous = None
+        stable = 0
+        required = 3 if self.backend.require_settle else 1
         while True:
             self.check()
             after = self.raw(label)
             score = self.changed(before, after)
             strongest = max(strongest, score)
-            if score >= self.s["min_change"]:
-                self.log(f"{label}: screen-change score={score:.1f}")
-                return after
+            if score >= self.s["min_change"] and (accept_frame is None or accept_frame(after)):
+                stable = stable + 1 if previous is not None and self.changed(previous, after) < 2.5 else 1
+                previous = after
+                if stable >= required:
+                    self.log(f"{label}: screen-change score={score:.1f}")
+                    return after
+            else:
+                previous, stable = None, 0
             if time.monotonic() >= deadline:
-                raise RuntimeError(f"Expected {label} change not detected within "
+                raise RuntimeError(f"Expected {label} change not verified within "
                                    f"{timeout:.1f}s (best score={strongest:.1f})")
-            self.pause(.06)
+            self.pause(.12 if self.backend.require_settle else .06)
 
-    def wait_for_shop_still(self, phase, timeout=1.5):
+    def wait_for_shop_still(self, phase, timeout=1.5, minimum_wait=0.0):
         """Let item rows settle after refresh/drag before trusting matching.
 
-        PipeWire may deliver a new frame within ~7ms while the shop's list is
-        still moving. Inspect just the item/icon column, where we match.
+        Fast capture can return a frame while the shop's list is still
+        moving. Inspect the item/icon column, where we match.
         """
-        if self.stream is None:
+        if self.stream is None and not self.backend.require_settle:
             return
         _, _, w, h = self.s["region"]
         ys = slice(round(h*.10), round(h*.91))
         xs = slice(round(w*.39), round(w*.56))
+        self.shop_still = False
+        not_before = time.monotonic() + minimum_wait
         previous = cv2.cvtColor(self.raw(f"{phase}-settle-0")[ys, xs], cv2.COLOR_BGR2GRAY)
-        deadline = time.monotonic() + timeout
+        deadline = not_before + timeout
         stable = 0
         while time.monotonic() < deadline:
             self.pause(.10)
             current = cv2.cvtColor(self.raw(f"{phase}-settle")[ys, xs], cv2.COLOR_BGR2GRAY)
             motion = float(np.mean(cv2.absdiff(previous, current)))
             stable = stable + 1 if motion < 2.5 else 0
-            if stable >= 2:
+            if stable >= 2 and time.monotonic() >= not_before:
+                self.shop_still = True
                 return
             previous = current
-        self.log(f"{phase}: item column did not settle within {timeout:.1f}s; retrying scan rather than assuming no items")
+        reason = f"{phase}: item column did not settle within {timeout:.1f}s"
+        if self.backend.require_settle:
+            raise RuntimeError(reason)
+        self.log(f"{reason}; retrying scan rather than assuming no items")
 
     def buy_button_state(self, frame, target):
         """Read the brightness of the Buy label: white=available, dim=0/1.
@@ -406,7 +412,7 @@ class Runner:
                 f"{item} purchase not verified as 0/1. Inspect the shop. "
                 "Complete or dismiss any dialog manually; Resume rechecks this SAME row, "
                 "Stop ends the run. No extra purchase will be attempted automatically.")
-            measured = setup_window(self.s["region"], stop_check=self.check, log=self.log)
+            measured = self.backend.setup_window(self.s["region"], self.check, self.log)
             if measured != self.s["region"]:
                 raise RuntimeError("Window geometry changed during purchase intervention")
         self.counts[item] += 1
@@ -423,7 +429,7 @@ class Runner:
                       if .40*w < hit["x"] < .54*w and .05*h < hit["y"] < .90*h]
         self.log(f"{name} pass 0: {json.dumps(candidates)}")
         if not candidates:
-            if self.stream is None:
+            if self.stream is None and not self.backend.require_settle:
                 return
             # One cheap delayed retry protects against a fleeting animation
             # frame, especially immediately after refresh/scroll transitions.
@@ -455,8 +461,9 @@ class Runner:
 
         for index, hit in enumerate(targets):
             self.checkpoint()
-            before = verified["frame"] if index == 0 else self.raw(f"{name}-next-item-{index}")
-            if index:
+            recheck_row = index > 0 or self.backend.measured_geometry
+            before = self.raw(f"{name}-next-item-{index}") if recheck_row else verified["frame"]
+            if recheck_row:
                 # Prior purchase may animate over another item. Revalidate
                 # its icon *at the same row* against this fresh screenshot.
                 # Retry only if necessary; no unconditional animation wait.
@@ -484,12 +491,20 @@ class Runner:
         self.log("Scroll shop down" if downward else "Scroll shop up")
         if self.s["live"]:
             self.check()
+            self.shop_still = False
             started = time.perf_counter()
             try:
-                drag(low, high, stop_check=self.check) if downward else drag(high, low, stop_check=self.check)
+                start, end = (low, high) if downward else (high, low)
+                self.backend.drag(start, end, self.check)
             finally:
                 self.timings["scroll"] += time.perf_counter() - started
-            self.pause(0.5 if self.s["speed"] == "balanced" else 0.3)
+            if self.backend.require_settle:
+                # Sample while the post-drag delay elapses. The final samples
+                # must still show a settled list after the full delay.
+                self.wait_for_shop_still("after-scroll", minimum_wait=max(.5, self.s["delay"]))
+            else:
+                self.pause(0.5 if self.s["speed"] == "balanced" else 0.3)
+                self.wait_for_shop_still("after-scroll")
 
     def refresh(self):
         x, y, w, h = self.s["region"]
@@ -498,22 +513,43 @@ class Runner:
             return
         if not can_refresh(self.counts["refreshes"], self.s["limit_mode"], self.s["limit_value"]):
             raise Cancelled("Skystone limit reached before refreshing")
-        before = self.latest_frame if self.latest_frame is not None else self.raw("before-refresh")
+        before = self.latest_frame
+        if self.backend.require_settle:
+            if not self.shop_still:
+                self.wait_for_shop_still("before-refresh")
+            before = self.raw("before-refresh")
+        elif before is None:
+            before = self.raw("before-refresh")
         self.save_frame("before-refresh", before)
         self.click((x + round(w*.20), y + round(h*.90)))
         after = self.wait_for_change(before, "refresh-dialog")
         self.click((x + round(w*.58), y + round(h*.65)))
-        done = self.wait_for_change(after, "after-refresh", timeout=3.0)
+        # Compare the shop behind the dialog with the pre-refresh shop. On
+        # Windows a fast screenshot can see the dismiss animation first.
+        accept_frame = None
+        if self.backend.require_settle:
+            accept_frame = lambda frame: self.shop_overlay_closed(before, frame)
+        self.wait_for_change(after, "after-refresh", timeout=3.0, accept_frame=accept_frame)
         self.counts["refreshes"] += 1
         self.publish_stats()
 
     def run(self):
+        lock = self.backend.acquire_run()
+        if lock is None:
+            self._run(active_run_path())
+            return
+        try:
+            with lock:
+                self._run()
+        except RuntimeError as err:
+            self.log(f"STOPPED ON ERROR: {err}")
+
+    def _run(self, marker=None):
         self.started_at = time.monotonic()
         self.started_utc = datetime.now(timezone.utc).isoformat()
         status = "error"
         try:
-            marker = active_run_path()
-            if marker.exists():
+            if marker is not None and marker.exists():
                 try:
                     previous = json.loads(marker.read_text())
                     os.kill(int(previous["pid"]), 0)
@@ -523,28 +559,21 @@ class Runner:
                     pass  # Stale marker from an exited process.
                 except (ValueError, KeyError, json.JSONDecodeError):
                     pass
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.write_text(json.dumps({"pid": os.getpid(), "directory": str(self.folder)}))
+            if marker is not None:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(json.dumps({"pid": os.getpid(), "directory": str(self.folder)}))
             self.publish_stats()
             self.log(f"Mode: {'LIVE' if self.s['live'] else 'TEST (READ-ONLY)'}; "
                      f"items={sorted(self.s['items'])}; "
                      f"limit={self.s['limit_mode']}:{self.s['limit_value']}")
             if self.s["auto_window"]:
                 self.log("Preparing Epic Seven window (no game input yet)")
-                measured = setup_window(self.s["region"], stop_check=self.check, log=self.log)
+                measured = self.backend.setup_window(self.s["region"], self.check, self.log)
                 self.s["region"] = measured
                 self.s["scales"] = (recognition_scale(measured[2]),)
                 self.on_region(measured)
-            if self.s.get("continuous"):
-                from continuous_capture import ContinuousCapture
-                self.log("Opening KDE PipeWire sharing picker; select the Epic Seven window")
-                self.stream = ContinuousCapture(self.s["region"], self.log, self.check)
-                # The sharing picker may have changed focus. Restore and
-                # revalidate geometry before any automated game interaction.
-                measured = setup_window(self.s["region"], stop_check=self.check, log=self.log)
-                if measured != self.s["region"]:
-                    raise RuntimeError("Epic Seven geometry changed after PipeWire calibration")
-                self.log("CONTINUOUS CAPTURE ACTIVE (verified Epic Seven stream)")
+            if self.s.get("continuous") and self.backend.supports_stream:
+                self.stream = self.backend.open_stream(self.s["region"], self.log, self.check)
             if not self.s["live"]:
                 self.cycle_id = 1
                 self.shop_half("top")
@@ -568,10 +597,11 @@ class Runner:
                     try:
                         if self.cycle_id > 1:
                             self.wait_for_shop_still("after-refresh")
+                        elif self.backend.require_settle:
+                            self.wait_for_shop_still("before-first-scan")
                         self.shop_half("top")
                         self.checkpoint()
                         self.scroll(True)
-                        self.wait_for_shop_still("after-scroll")
                         self.shop_half("bottom")
                         self.checkpoint()
                         break
@@ -579,13 +609,13 @@ class Runner:
                         raise
                     except Exception as err:
                         if self.latest_frame is not None:
-                            cv2.imwrite(str(self.folder / "intervention-shop.png"), self.latest_frame)
+                            write_image(self.folder / "intervention-shop.png", self.latest_frame)
                         self.intervene(
                             f"Shop scan/input error: {type(err).__name__}: {err}. "
                             "Manually close all dialogs and return THIS shop to its TOP. "
                             "Resume will recheck the window and restart THIS shop's scans; "
                             "Stop ends the run.")
-                        measured = setup_window(self.s["region"], stop_check=self.check, log=self.log)
+                        measured = self.backend.setup_window(self.s["region"], self.check, self.log)
                         if measured != self.s["region"]:
                             raise RuntimeError("Window geometry changed during shop recovery")
                         self.log("Rescanning current shop after manual intervention (no refresh sent)")
@@ -625,7 +655,7 @@ class Runner:
                         "Check the game manually. Resume ONLY after ensuring the refresh "
                         "completed and the NEW shop is at its TOP. "
                         "Resume conservatively counts one paid refresh; Stop ends the run.")
-                    measured = setup_window(self.s["region"], stop_check=self.check, log=self.log)
+                    measured = self.backend.setup_window(self.s["region"], self.check, self.log)
                     if measured != self.s["region"]:
                         raise RuntimeError("Window geometry changed during refresh recovery")
                     self.counts["refreshes"] += 1
@@ -636,7 +666,8 @@ class Runner:
                     time.monotonic() - refresh_started, 3)
                 self.log(f"Refresh {self.counts['refreshes']} completed; "
                          f"spent {self.counts['refreshes']*3} Skystones")
-                self.pause(self.s["delay"])
+                if not self.backend.require_settle:
+                    self.pause(self.s["delay"])
             self.log(f"Run complete: {self.cycle_id} shops scanned, "
                      f"{self.counts['refreshes']} paid refreshes; no further refreshes")
             status = "complete"
@@ -646,7 +677,7 @@ class Runner:
         except Exception as err:
             self.log(f"STOPPED ON ERROR: {type(err).__name__}: {err}")
             if self.latest_frame is not None:
-                cv2.imwrite(str(self.folder / "error-last-screen.png"), self.latest_frame)
+                write_image(self.folder / "error-last-screen.png", self.latest_frame)
         finally:
             self.ended_at = time.monotonic()
             perf = self.performance_snapshot()
@@ -669,8 +700,7 @@ class Runner:
                                 "performance": perf, "shops": self.shop_details})
             except Exception as err:
                 self.log(f"Session history could not be saved: {err}")
-            marker = active_run_path()
-            if marker.exists():
+            if marker is not None and marker.exists():
                 try:
                     if json.loads(marker.read_text()).get("directory") == str(self.folder):
                         marker.unlink()
@@ -681,6 +711,7 @@ class Runner:
 
 class App:
     def __init__(self):
+        self.backend = desktop_backend()
         self.root = tk.Tk()
         self.root.title("E7 Shop Reroller")
         screen_w, screen_h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
@@ -726,7 +757,7 @@ class App:
         header = ttk.Frame(shell)
         header.pack(fill="x", pady=(0, 7 if compact else 14))
         ttk.Label(header, text="E7 SHOP REROLLER", style="Title.TLabel").pack(side="left")
-        ttk.Label(header, text="KDE Plasma · Wayland", style="Muted.TLabel").pack(side="right")
+        ttk.Label(header, text=self.backend.label, style="Muted.TLabel").pack(side="right")
 
         body = ttk.Frame(shell)
         body.pack(fill="both", expand=True)
@@ -791,13 +822,14 @@ class App:
             ttk.Label(row, text=label).pack(side="left")
             self.help_icon(row, tip)
             ttk.Entry(row, textvariable=variable, width=12).pack(side="right")
-        capture_row = ttk.Frame(advanced)
-        capture_row.pack(anchor="w", pady=(5, 0))
-        ttk.Checkbutton(capture_row, text="Continuous capture",
-                        variable=self.continuous).pack(side="left")
-        self.help_icon(capture_row, "Checked: PipeWire window video stream (fast, requires "
-                       "selecting Epic Seven in KDE's sharing dialog).\n\n"
-                       "Unchecked: individual Spectacle screenshots (slower, no stream picker).")
+        if self.backend.supports_stream:
+            capture_row = ttk.Frame(advanced)
+            capture_row.pack(anchor="w", pady=(5, 0))
+            ttk.Checkbutton(capture_row, text="Continuous capture",
+                            variable=self.continuous).pack(side="left")
+            self.help_icon(capture_row, "Checked: PipeWire window video stream (fast, requires "
+                           "selecting Epic Seven in KDE's sharing dialog).\n\n"
+                           "Unchecked: individual Spectacle screenshots (slower, no stream picker).")
         self.window_settings_button = ttk.Button(advanced, text="Window setup & calibration…",
                                                   command=self.open_window_settings)
         self.window_settings_button.pack(fill="x", pady=(6, 0))
@@ -887,8 +919,11 @@ class App:
                                        command=self.toggle_pause_run, state="disabled")
         self.pause_button.pack(side="left", padx=(0, 8))
         ttk.Button(controls, text="■  End session", command=self.stop_run).pack(side="left", padx=(0, 8))
-        ttk.Button(controls, text="Setup Global PAUSE/RESUME Shortcut",
-                   command=self.copy_stop_command).pack(side="right")
+        if self.backend.measured_geometry:
+            ttk.Label(controls, text="Hold Esc to stop", style="Muted.TLabel").pack(side="right")
+        else:
+            ttk.Button(controls, text="Setup Global PAUSE/RESUME Shortcut",
+                       command=self.copy_stop_command).pack(side="right")
         ttk.Label(footer, text="Expected = chance of at least one item per reviewed shop (max one per currency assumed). Purchases require sold-row confirmation, not inventory OCR.",
                   style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -1215,7 +1250,7 @@ class App:
 
         Recognition still uses the untouched assets/*.png templates.
         """
-        picture = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        picture = read_image(path, cv2.IMREAD_UNCHANGED)
         if picture is None or picture.ndim != 3:
             raise RuntimeError(f"Missing GUI icon: {path}")
         if picture.shape[2] == 3:
@@ -1297,12 +1332,19 @@ class App:
             heading = ttk.Frame(cell)
             heading.pack(anchor="w")
             ttk.Label(heading, text=label).pack(side="left")
-            self.help_icon(heading, geometry_help[i])
-            ttk.Entry(cell, textvariable=variable, width=9).pack(pady=(4, 0))
-        ttk.Label(panel, text="The game is automatically moved and resized at startup.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(15, 3))
-        ttk.Label(panel, text="A verified 1280×720 result is accepted if the game adjusts 1280×710.",
-                  style="Muted.TLabel").pack(anchor="w")
+            if not self.backend.measured_geometry:
+                self.help_icon(heading, geometry_help[i])
+            state = "readonly" if self.backend.measured_geometry else "normal"
+            ttk.Entry(cell, textvariable=variable, width=9, state=state).pack(pady=(4, 0))
+        if self.backend.measured_geometry:
+            ttk.Label(panel, text="Set the game to windowed 16:9 (960×540 or larger).\n"
+                                 "The app brings Epic Seven to the foreground.",
+                      style="Muted.TLabel").pack(anchor="w", pady=(15, 0))
+        else:
+            ttk.Label(panel, text="The game is automatically moved and resized at startup.",
+                      style="Muted.TLabel").pack(anchor="w", pady=(15, 3))
+            ttk.Label(panel, text="A verified 1280×720 result is accepted if the game adjusts 1280×710.",
+                      style="Muted.TLabel").pack(anchor="w")
         buttons = ttk.Frame(panel)
         buttons.pack(fill="x", side="bottom", pady=(15, 0))
         self.window_test = ttk.Button(buttons, text="Test Window Setup", command=self.test_window_setup)
@@ -1391,7 +1433,7 @@ class App:
             f"{estimated_refreshes:,} refreshes.\n\n"
             "Purchases require a visible 1/1 → 0/1 transition, but inventory "
             "and currency totals are not independently verified. "
-            "Keep the Pause/Resume shortcut accessible. Continue?"):
+            f"{self.backend.stop_hint} Continue?"):
             return
         self.stopped.clear()
         self._persist_preferences()
@@ -1406,7 +1448,7 @@ class App:
                          "limit_mode": limit_mode, "limit_value": limit_value,
                          "items": selected, "speed": "fast",
                          "auto_window": True,
-                         "detailed": False,
+                         "detailed": self.backend.measured_geometry and test,
                          "scales": (recognition_scale(region[2]),)},
                         self.log, self.stopped, self.stat_updates.append,
                         self.region_updates.append)
@@ -1416,7 +1458,8 @@ class App:
 
     @staticmethod
     def validate_region(region):
-        if region[0] < 0 or region[1] < 0 or region[2] < 300 or region[3] < 300:
+        if ((sys.platform != "win32" and min(region[:2]) < 0) or
+                min(region[2:]) < 300):
             raise ValueError("Invalid game content region")
 
     def test_window_setup(self):
@@ -1441,7 +1484,7 @@ class App:
                 def check():
                     if self.stopped.is_set():
                         raise Cancelled("Window setup test stopped")
-                measured = setup_window(region, stop_check=check, log=self.log)
+                measured = desktop_backend().setup_window(region, check, self.log)
                 self.region_updates.append(measured)
                 self.log("WINDOW SETUP TEST PASSED. Ready to scan the shop.")
             except Exception as err:
@@ -1534,5 +1577,40 @@ class App:
         self.root.mainloop()
 
 
+def smoke_test():
+    """Exercise packaged imports and assets without touching the game or user data."""
+    from PIL import ImageGrab
+
+    if not callable(ImageGrab.grab) or not desktop_backend().measured_geometry:
+        raise RuntimeError("Windows capture backend failed to load")
+    root = tk.Tk()
+    root.withdraw()
+    root.destroy()
+    for item, filename in ITEMS.items():
+        template = prepared_template(filename, 1.5)
+        frame = np.pad(template, ((30, 30), (30, 30), (0, 0)))
+        hits, _ = detect(frame, .99, selected={item}, scales=(1.5,))
+        if not any(hit["item"] == item and (hit["x"], hit["y"]) == (30, 30) for hit in hits):
+            raise RuntimeError(f"Packaged recognition failed for {item}")
+    for icon in ("covenant", "mystic", "friendship", "skystone"):
+        if read_image(ROOT / "assets" / "gui" / f"{icon}.png") is None:
+            raise RuntimeError(f"Missing GUI asset: {icon}")
+
+
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        from windows_backend import use_physical_pixels
+
+        if len(sys.argv) == 3 and sys.argv[1] == "--smoke-test":
+            smoke_log = Path(sys.argv[2])
+            try:
+                use_physical_pixels()
+                smoke_test()
+            except Exception:
+                import traceback
+                smoke_log.write_text(traceback.format_exc(), encoding="utf-8")
+                raise SystemExit(1)
+            smoke_log.write_text("OK\n", encoding="utf-8")
+            raise SystemExit(0)
+        use_physical_pixels()
     App().run()

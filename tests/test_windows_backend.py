@@ -1,0 +1,354 @@
+"""Exercise Windows safeguards with a fake desktop and no real input."""
+from contextlib import nullcontext
+import ctypes
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+try:
+    import numpy as np
+    import windows_backend
+    from shop_vision import prepared_template, scan
+except ModuleNotFoundError:
+    np = None
+
+
+class FakeDesktop:
+    region = (-1280, 20, 1280, 720)
+    owner = (100, 200)
+    active = True
+    clear = True
+    owns = True
+    cursor_stuck = False
+    pressed = False
+    cursor_pos = (0, 0)
+    blank = False
+    can_activate = True
+
+    def __init__(self):
+        self.events = []
+        self.activation_requests = []
+
+    def find_game(self):
+        return 42
+
+    def identity(self, hwnd):
+        return self.owner
+
+    def client_region(self, hwnd):
+        return self.region
+
+    def foreground(self, hwnd):
+        return self.active
+
+    def activate(self, hwnd):
+        self.activation_requests.append(hwnd)
+        if self.can_activate:
+            self.active = True
+
+    def unobscured(self, hwnd, region):
+        return self.clear
+
+    def capture(self, region):
+        _, _, width, height = region
+        frame = np.zeros((height, width, 3), dtype=np.uint8)
+        if not self.blank:
+            frame[:, :width // 4] = 90
+            template = prepared_template("cov.png", 1.5)
+            h, w = template.shape[:2]
+            frame[100:100+h, 540:540+w] = template
+        return frame
+
+    def owns_point(self, hwnd, point):
+        return self.owns
+
+    def move(self, point):
+        self.events.append(point)
+        if not self.cursor_stuck:
+            self.cursor_pos = point
+
+    def cursor(self):
+        return self.cursor_pos
+
+    def key_down(self, key):
+        return self.pressed
+
+    def buttons(self, *events):
+        self.events.append(events)
+        return len(events)
+
+
+@unittest.skipIf(np is None, "OpenCV and NumPy required")
+class WindowsBackendTest(unittest.TestCase):
+    def setUp(self):
+        self.api = FakeDesktop()
+        self.backend = windows_backend.WindowsBackend(self.api)
+        self.point = (-800, 300)
+
+    def setup_game(self):
+        return self.backend.setup_window((0, 0, 0, 0), lambda: None, lambda _: None)
+
+    def click(self):
+        self.backend.click(self.point, lambda: None)
+
+    def test_read_only_setup_and_recognition_on_negative_origin_monitor(self):
+        self.api.active = False
+        measured = self.setup_game()
+        self.assertEqual(self.api.activation_requests, [42])
+        self.assertEqual(measured, self.api.region)
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "détection.png"
+            result = scan(self.backend.capture_frame, measured, .9, output,
+                          selected={"covenant"}, scales=(1.5,), shop_icon_column=True)
+            self.assertTrue(output.is_file())
+        hit, = result["hits"]
+        self.assertEqual((hit["desktop_x"], hit["desktop_y"]), (-740, 120))
+        self.assertEqual(self.api.events, [])
+
+    def test_runner_read_only_scan_with_verified_offer_never_sends_input(self):
+        import secret_shop_gui as gui
+
+        settings = {"region": (0, 0, 1280, 720), "items": {"covenant"},
+                    "auto_window": True, "continuous": False, "live": False,
+                    "limit_mode": "refreshes", "limit_value": 1,
+                    "threshold": .9, "scales": (1.5,), "detailed": True}
+        with TemporaryDirectory() as directory, patch.object(
+                gui, "run_history_dir", return_value=Path(directory)), patch.object(
+                gui, "record_session") as save_session, patch.object(
+                self.backend, "acquire_run", return_value=nullcontext()):
+            runner = gui.Runner(settings, lambda _: None, threading.Event(), lambda _: None,
+                                backend=self.backend)
+            runner.run()
+            summary = json.loads((runner.folder / "summary.json").read_text())
+            self.assertEqual(save_session.call_args.args[2], "test")
+            self.assertEqual(summary["refreshes"], 0)
+            self.assertEqual(summary["covenant"], 0)
+            self.assertEqual([event["item"] for event in runner.shop_events], ["covenant"])
+            self.assertTrue((runner.folder / "cycle-0001-top-pass-0.png").is_file())
+            self.assertEqual(self.api.events, [])
+
+    def test_focus_denied_stops_before_capture_or_input(self):
+        self.api.active = False
+        self.api.can_activate = False
+        with patch("windows_backend.HANDOFF_SECONDS", 0), patch(
+                "windows_backend.time.sleep"), patch.object(self.api, "capture") as capture:
+            with self.assertRaisesRegex(RuntimeError, "foreground"):
+                self.setup_game()
+        capture.assert_not_called()
+        self.assertEqual(self.api.events, [])
+
+    def test_rejects_unsupported_or_blank_window(self):
+        for region, blank, error in [
+            ((0, 0, 800, 450), False, "16:9"),
+            ((0, 0, 1280, 800), False, "16:9"),
+            ((0, 0, 1280, 720), True, "blank"),
+        ]:
+            with self.subTest(region=region):
+                self.api.region, self.api.blank = region, blank
+                with self.assertRaisesRegex(RuntimeError, error):
+                    self.setup_game()
+        self.assertEqual(self.api.events, [])
+
+    def test_click_requires_calibration_and_in_client_target(self):
+        with self.assertRaisesRegex(RuntimeError, "setup"):
+            self.click()
+        self.setup_game()
+        self.point = (0, 300)
+        with self.assertRaisesRegex(RuntimeError, "outside"):
+            self.click()
+        self.assertEqual(self.api.events, [])
+
+    def test_click_refuses_focus_loss_resize_replacement_overlap_or_foreign_target(self):
+        self.setup_game()
+        for key, value, error in [
+            ("active", False, "foreground"),
+            ("region", (-1280, 25, 1280, 720), "changed size"),
+            ("owner", (100, 201), "replaced"),
+            ("clear", False, "overlaps"),
+            ("owns", False, "does not own"),
+        ]:
+            with self.subTest(key=key), patch.object(self.api, key, value):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    self.click()
+        self.assertEqual(self.api.events, [])
+
+    def test_only_clicks_at_verified_cursor_with_button_available(self):
+        self.setup_game()
+        with patch.object(self.api, "cursor_stuck", True):
+            with self.assertRaisesRegex(RuntimeError, "Pointer"):
+                self.click()
+        with patch.object(self.api, "pressed", True):
+            with self.assertRaisesRegex(RuntimeError, "Release"):
+                self.click()
+        self.assertEqual(self.api.events, [self.point, self.point])
+        self.click()
+        self.assertEqual(self.api.events[-3:], [self.point, (0x2,), (0x4,)])
+
+    def test_capture_rechecks_focus_after_grab(self):
+        self.setup_game()
+        original = self.api.capture
+
+        def interrupted(region):
+            self.api.active = False
+            return original(region)
+
+        with patch.object(self.api, "capture", interrupted):
+            with self.assertRaisesRegex(RuntimeError, "foreground"):
+                self.backend.capture_frame(self.api.region)
+
+    def test_focus_loss_while_moving_prevents_button_down(self):
+        self.setup_game()
+        move = self.api.move
+
+        def interrupted(point):
+            move(point)
+            self.api.active = False
+
+        with patch.object(self.api, "move", interrupted):
+            with self.assertRaisesRegex(RuntimeError, "foreground"):
+                self.click()
+        self.assertEqual(self.api.events, [self.point])
+
+    def test_click_holds_button_across_frames(self):
+        self.setup_game()
+
+        def sleep(seconds):
+            if seconds == windows_backend.BUTTON_HOLD:
+                self.assertEqual(self.api.events, [self.point, (0x2,)])
+
+        with patch("windows_backend.time.sleep", side_effect=sleep) as delay:
+            self.click()
+        self.assertIn(unittest.mock.call(windows_backend.BUTTON_HOLD), delay.call_args_list)
+        self.assertEqual(self.api.events, [self.point, (0x2,), (0x4,)])
+
+    def test_click_releases_button_when_cancelled_while_held(self):
+        self.setup_game()
+
+        def stop():
+            if (0x2,) in self.api.events:
+                raise InterruptedError("user stopped")
+
+        with patch("windows_backend.time.sleep"):
+            with self.assertRaises(InterruptedError):
+                self.backend.click(self.point, stop)
+        self.assertEqual(self.api.events, [self.point, (0x2,), (0x4,)])
+
+    def test_drag_releases_button_on_cancellation(self):
+        self.setup_game()
+
+        def stop():
+            if (0x2,) in self.api.events:
+                raise InterruptedError("user stopped")
+
+        with patch("windows_backend.time.sleep"):
+            with self.assertRaises(InterruptedError):
+                self.backend.drag(self.point, (-800, 500), stop)
+        self.assertEqual(self.api.events, [self.point, (0x2,), (0x4,)])
+
+    def test_scroll_settle_samples_during_delay_and_checks_late_motion(self):
+        from secret_shop_gui import Runner
+
+        still = np.full((60, 100, 3), 100, dtype=np.uint8)
+        moved = np.full_like(still, 130)
+        clock = [0.0]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with TemporaryDirectory() as directory, patch(
+                "secret_shop_gui.run_history_dir", return_value=Path(directory)), patch(
+                "secret_shop_gui.time.monotonic", side_effect=lambda: clock[0]):
+            runner = Runner({"region": (0, 0, 100, 60), "live": True, "delay": .35},
+                            lambda _: None, threading.Event(), lambda _: None,
+                            backend=self.backend)
+            runner.pause = advance
+            runner.raw = Mock(side_effect=[still] * 5 + [moved] * 3)
+            with patch.object(self.backend, "drag"):
+                runner.scroll(True)
+            self.assertAlmostEqual(clock[0], .7)
+            self.assertEqual(runner.raw.call_count, 8)
+            self.assertTrue(runner.shop_still)
+
+    def test_refresh_reuses_settle_check_until_game_input(self):
+        from secret_shop_gui import Runner
+
+        frame = np.zeros((60, 100, 3), dtype=np.uint8)
+        with TemporaryDirectory() as directory, patch(
+                "secret_shop_gui.run_history_dir", return_value=Path(directory)):
+            runner = Runner({"region": (0, 0, 100, 60), "live": True, "delay": .35,
+                             "limit_mode": "refreshes", "limit_value": 2, "detailed": False},
+                            lambda _: None, threading.Event(), lambda _: None,
+                            backend=self.backend)
+            runner.shop_still = True
+            runner.pause = Mock()
+            runner.raw = Mock(return_value=frame)
+            runner.wait_for_shop_still = Mock()
+            runner.wait_for_change = Mock(return_value=frame)
+            with patch.object(self.backend, "click"):
+                runner.refresh()
+                runner.wait_for_shop_still.assert_not_called()
+                self.assertFalse(runner.shop_still)
+                runner.refresh()
+
+        runner.wait_for_shop_still.assert_called_once_with("before-refresh")
+        self.assertEqual(runner.raw.call_count, 2)
+        self.assertEqual(runner.counts["refreshes"], 2)
+
+    def test_refresh_waits_for_stable_dialog_and_reopened_shop(self):
+        from secret_shop_gui import Runner
+
+        before = np.full((60, 100, 3), 100, dtype=np.uint8)
+        transient = np.full_like(before, 120)
+        dialog = np.full_like(before, 40)
+        reopening = np.full_like(before, 65)
+        shop = before.copy()
+        shop[25:45, 40:70] = 160
+        with TemporaryDirectory() as directory, patch(
+                "secret_shop_gui.run_history_dir", return_value=Path(directory)):
+            runner = Runner({"region": (0, 0, 100, 60), "live": True,
+                             "limit_mode": "refreshes", "limit_value": 1, "min_change": 8},
+                            lambda _: None, threading.Event(), lambda _: None,
+                            backend=self.backend)
+            runner.save_frame = Mock()
+            runner.wait_for_shop_still = Mock()
+            runner.pause = Mock()
+            runner.latest_frame = dialog  # A stale frame must not become the baseline.
+            runner.raw = Mock(side_effect=[
+                before, transient, before, dialog, dialog, dialog,
+                reopening, reopening, reopening, shop, shop, shop,
+            ])
+
+            def click(point):
+                count = 1 if point == (20, 54) else 6
+                self.assertEqual(runner.raw.call_count, count)
+
+            runner.click = Mock(side_effect=click)
+            runner.refresh()
+
+        self.assertEqual(runner.click.call_count, 2)
+        self.assertEqual(runner.raw.call_count, 12)
+        self.assertEqual(runner.counts["refreshes"], 1)
+        runner.wait_for_shop_still.assert_called_once_with("before-refresh")
+
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows")
+    def test_native_abi_and_run_lock(self):
+        windows_backend.use_physical_pixels()
+        self.assertEqual(ctypes.sizeof(windows_backend.Input),
+                         40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
+        windows_backend.Win32()  # Bind the DLL entry points without sending input.
+        with TemporaryDirectory() as directory, patch(
+                "windows_backend.state_dir", return_value=Path(directory)):
+            with self.backend.acquire_run():
+                with self.assertRaisesRegex(RuntimeError, "lock"):
+                    with self.backend.acquire_run():
+                        self.fail("acquired a conflicting lock")
+            with self.backend.acquire_run():
+                pass
+
+
+if __name__ == "__main__":
+    unittest.main()

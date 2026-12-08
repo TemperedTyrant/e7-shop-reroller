@@ -9,6 +9,7 @@ Reroller. Older releases may not receive separate updates.
 | --- | --- |
 | Latest v1.x release | Supported |
 | Older releases | Update to the latest release |
+| Windows preview artifacts | Report with the Git commit or Actions run URL |
 
 ## Report a vulnerability privately
 

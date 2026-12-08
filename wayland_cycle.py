@@ -9,13 +9,11 @@ import json
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
-import cv2
-
-from linux_shop import capture, detect
+from desktop_backend import LinuxBackend
+from shop_vision import scan as scan_frame
 
 
 def ydo(*args):
@@ -80,45 +78,9 @@ def drag(start, end, stop_check=None):
 
 def scan(region, threshold, output, selected=None, scales=None, include_frame=False,
          shop_icon_column=False):
-    started = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="e7-scan-") as folder:
-        path = Path(folder) / "desktop.png"
-        capture(path)
-        desktop = cv2.imread(str(path))
-    capture_ms = round((time.perf_counter() - started) * 1000)
-    if desktop is None:
-        raise RuntimeError("Could not read desktop capture")
-    x, y, w, h = region
-    if x < 0 or y < 0 or min(w, h) <= 0 or x + w > desktop.shape[1] or y + h > desktop.shape[0]:
-        raise ValueError("--region is outside the captured desktop")
-    frame = desktop[y:y+h, x:x+w].copy()
-    clean_frame = frame.copy() if include_frame else None
-    matching_started = time.perf_counter()
-    # On the calibrated PC client the item images occupy a narrow column.
-    # Limit template matching to it; this does not change screenshot/dialog
-    # data, returned coordinates, or the read-only diagnostic CLI behavior.
-    search_box = None
-    if shop_icon_column:
-        search_box = (round(w * .36), round(h * .03),
-                      round(w * .22), round(h * .93))
-    hits, diagnostics = detect(frame, threshold, selected=selected, scales=scales,
-                               search_box=search_box)
-    match_ms = round((time.perf_counter() - matching_started) * 1000)
-    for hit in hits:
-        left, top = hit["x"], hit["y"]
-        cv2.rectangle(frame, (left, top), (left + hit["width"], top + hit["height"]), (0, 255, 0), 2)
-        hit["desktop_x"] = left + x
-        hit["desktop_y"] = top + y
-    if output is not None:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        if not cv2.imwrite(str(output), frame):
-            raise RuntimeError(f"Cannot write {output}")
-    result = {"hits": hits, "diagnostics": diagnostics,
-              "output": str(output) if output is not None else None,
-              "capture_ms": capture_ms, "match_ms": match_ms}
-    if include_frame:
-        result["frame"] = clean_frame
-    return result
+    return scan_frame(LinuxBackend().capture_frame, region, threshold, output,
+                      selected=selected, scales=scales, include_frame=include_frame,
+                      shop_icon_column=shop_icon_column)
 
 
 def main():

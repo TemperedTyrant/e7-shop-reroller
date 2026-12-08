@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 — Unreleased
+## 1.2.0 — 2026-12-08
 
 - Windows 11 x64 support for the PC client, including window activation,
   read-only scans, guarded purchases and refreshes, and session history.

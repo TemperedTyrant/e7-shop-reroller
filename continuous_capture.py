@@ -1,6 +1,7 @@
 """Opt-in persistent PipeWire frame source with strict visual calibration."""
 import select
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -19,14 +20,18 @@ class ContinuousCapture:
         # KDE's window screencast can include decorations (e.g. a 28px
         # title bar). Calibrate its content offset against Spectacle first.
         self.crop_top = None
-        helper = Path(__file__).with_name("pipewire_helper.py")
-        self.process = subprocess.Popen(["/usr/bin/python", str(helper)],
+        if getattr(sys, "frozen", False):
+            command = [sys.executable, "--pipewire-helper"]
+        else:
+            helper = Path(__file__).with_name("pipewire_helper.py")
+            command = ["/usr/bin/python", str(helper)]
+        self.process = subprocess.Popen(command,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, bufsize=0)
         try:
             response = self._line(90)
             if response != b"READY\n":
-                raise RuntimeError("PipeWire portal did not establish a stream (check Arch packages and KDE share prompt)")
+                raise RuntimeError("PipeWire portal did not establish a stream (check the KDE share prompt and capture dependencies)")
             self.log("PipeWire stream connected; validating Epic Seven content")
             self._verify()
         except BaseException:

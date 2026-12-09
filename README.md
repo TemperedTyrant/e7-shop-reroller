@@ -29,6 +29,42 @@ account at risk; review those terms before deciding whether to use the app.
 
 Supervise all live runs. GNOME Wayland and X11 are not supported.
 
+## Steam Deck AppImage preview
+
+The preview targets **SteamOS Desktop Mode with KDE Plasma Wayland** and
+uses the same controls as the Arch package. Download
+`E7-Shop-Reroller-SteamDeck-x86_64.AppImage` and `steamdeck.sha256` from
+a successful [Steam Deck AppImage preview](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/steamdeck-preview.yml)
+run. Launch Epic Seven through Steam in Desktop Mode and open the Secret
+Shop. From Konsole in the download folder, run
+
+```sh
+sha256sum --check steamdeck.sha256
+chmod +x E7-Shop-Reroller-SteamDeck-x86_64.AppImage
+./E7-Shop-Reroller-SteamDeck-x86_64.AppImage --backend-check
+./E7-Shop-Reroller-SteamDeck-x86_64.AppImage
+```
+
+The AppImage bundles the runtime, `kdotool`, and `ydotool`. It uses the host's
+KWin, Spectacle, and KDE screen-sharing portal. Run **Test Window Setup** and
+**Test scan (read-only)** first. Select the Epic Seven window if the portal
+opens a sharing picker. Live runs require a working `ydotoold` socket as on
+Arch Linux.
+
+If the diagnostic prints `/dev/uinput writable: True` and no daemon is running,
+launch the bundled daemon from a separate Konsole tab as your normal user.
+Keep the tab open during the run.
+
+```sh
+./E7-Shop-Reroller-SteamDeck-x86_64.AppImage --ydotoold \
+    --socket-path "$XDG_RUNTIME_DIR/.ydotool_socket" --socket-perm 0600
+```
+
+If the socket is missing and `/dev/uinput` isn't writable, send the diagnostic
+output before attempting a live run. If the file manager or Konsole reports a
+FUSE error, set `APPIMAGE_EXTRACT_AND_RUN=1` before the AppImage command.
+The preview still needs physical Steam Deck verification.
+
 ## Install on Windows 11 x64
 
 Look for `E7-Shop-Reroller-windows-x64.zip` in the

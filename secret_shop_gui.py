@@ -1523,8 +1523,12 @@ class App:
 
     def copy_stop_command(self):
         installed_command = shutil.which("e7-shop-reroller-toggle")
-        command = (shlex.quote(installed_command) if installed_command else
-                   f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'stop_shop.py'))}")
+        appimage = os.environ.get("APPIMAGE") if getattr(sys, "frozen", False) else None
+        if appimage:
+            command = f"{shlex.quote(appimage)} --toggle-pause"
+        else:
+            command = (shlex.quote(installed_command) if installed_command else
+                       f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'stop_shop.py'))}")
         dialog = tk.Toplevel(self.root)
         dialog.title("E7 Shop Reroller · Global shortcut setup")
         dialog.geometry("640x460")
@@ -1579,10 +1583,11 @@ class App:
 
 def smoke_test():
     """Exercise packaged imports and assets without touching the game or user data."""
-    from PIL import ImageGrab
+    if sys.platform == "win32":
+        from PIL import ImageGrab
 
-    if not callable(ImageGrab.grab) or not desktop_backend().measured_geometry:
-        raise RuntimeError("Windows capture backend failed to load")
+        if not callable(ImageGrab.grab) or not desktop_backend().measured_geometry:
+            raise RuntimeError("Windows capture backend failed to load")
     root = tk.Tk()
     root.withdraw()
     root.destroy()

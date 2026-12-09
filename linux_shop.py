@@ -6,7 +6,9 @@ This module performs detection only; the desktop controller handles purchases.
 """
 import argparse
 import json
+import os
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -21,6 +23,14 @@ def capture(path: Path) -> None:
     # KDE Spectacle supports noninteractive full-screen grabs in its X11 and
     # Wayland backends when screenshot permissions permit it.
     command = ["spectacle", "--background", "--nonotify", "--fullscreen", "--output", str(path)]
+    env = os.environ.copy()
+    if getattr(sys, "frozen", False):
+        # Spectacle belongs to the host desktop, outside the frozen runtime.
+        original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        if original is None:
+            env.pop("LD_LIBRARY_PATH", None)
+        else:
+            env["LD_LIBRARY_PATH"] = original
     problems = []
     for attempt in range(1, 4):
         # Spectacle can delegate a capture to its already-running D-Bus service;
@@ -29,7 +39,7 @@ def capture(path: Path) -> None:
             path.unlink()
         try:
             result = subprocess.run(command, text=True, capture_output=True,
-                                    timeout=30, check=False)
+                                    timeout=30, check=False, env=env)
             for _ in range(40):
                 if path.exists() and path.stat().st_size > 1000:
                     return

@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+if [ -z "${APPDIR:-}" ]; then
+    APPDIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+fi
+export PATH="$APPDIR/usr/bin:$PATH"
+if [ "${1:-}" = "--ydotoold" ]; then
+    shift
+    exec "$APPDIR/usr/bin/ydotoold" "$@"
+fi
+exec "$APPDIR/usr/lib/e7-shop-reroller/e7-shop-reroller" "$@"

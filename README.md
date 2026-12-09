@@ -14,9 +14,9 @@ account at risk; review those terms before deciding whether to use the app.
 
 | Platform | Status |
 | --- | --- |
-| Windows 11 x64 | Tested with the native Epic Seven PC client in windowed mode. Live tests covered window activation, paid refreshes, and Covenant Bookmark and Friendship Point purchases. |
+| Windows 11 x64 | Works with both the Steam and STOVE clients in windowed mode. Launch the reroller normally for Steam. For STOVE, run the reroller as administrator. |
 | Arch Linux x86-64 | Tested on KDE Plasma Wayland with Epic Seven running through Steam/Proton. A prebuilt Arch package is available. |
-| Steam Deck | An AppImage targets KDE Plasma Wayland in SteamOS Desktop Mode. Live gameplay on the Deck still needs verification. |
+| Steam Deck | The AppImage was tested in a live session on Steam Deck and works in SteamOS Desktop Mode with KDE Plasma Wayland. |
 | Other Linux distributions | KDE Plasma Wayland may work with the required dependencies. Testing and distribution-specific packages are pending. |
 
 Use a windowed game client with at least **960×540** pixels of game content.

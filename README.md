@@ -28,7 +28,6 @@ Supervise every live run.
 
 1. In Desktop Mode, download `E7-Shop-Reroller-SteamDeck-x86_64.AppImage`
    and `steamdeck.sha256` from the latest [GitHub release](https://github.com/TemperedTyrant/e7-shop-reroller/releases/latest).
-   If the release has no AppImage, use the artifacts from a successful [AppImage preview run](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/steamdeck-preview.yml).
 2. Open Konsole in the download folder and run
 
    ```sh
@@ -57,9 +56,6 @@ Download `E7-Shop-Reroller-windows-x64.zip` from the [GitHub release assets](htt
 and extract the entire archive. Keep `E7-Shop-Reroller.exe` and its `_internal`
 folder together. Python is bundled. The executable is unsigned, so SmartScreen
 may show **Windows protected your PC**.
-
-If the release has no Windows ZIP, open a successful [Windows preview run](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/windows-preview.yml)
-and download its ZIP under **Artifacts**. GitHub may require you to sign in.
 
 | Epic Seven client | Launch the reroller |
 | --- | --- |

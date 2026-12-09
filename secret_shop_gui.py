@@ -725,6 +725,10 @@ class App:
         self.stopped = threading.Event()
         self.worker = None
         self.active_runner = None
+        self.lines = []
+        self.activity_log = run_history_dir() / "activity.log"
+        self.activity_log_lock = threading.Lock()
+        self.activity_log_error = False
         self.region = [tk.StringVar(value=v) for v in ("100", "50", "1280", "720")]
         self.threshold = tk.StringVar(value="0.70")
         self.delay = tk.StringVar(value="0.35")
@@ -761,9 +765,16 @@ class App:
 
         body = ttk.Frame(shell)
         body.pack(fill="both", expand=True)
-        # Every run option is visible across the top. The log alone expands
-        # vertically, so no important controls live inside a scrolling pane.
-        options = ttk.Frame(body)
+        self.views = None
+        options_parent = log_parent = body
+        if compact:
+            self.views = ttk.Notebook(body)
+            self.views.pack(fill="both", expand=True)
+            options_parent = ttk.Frame(self.views, padding=6)
+            self.log_page = log_parent = ttk.Frame(self.views, padding=6)
+            self.views.add(options_parent, text="Run settings")
+            self.views.add(log_parent, text="Activity log")
+        options = ttk.Frame(options_parent)
         options.pack(fill="x", pady=(0, 5 if compact else 10))
         for column in range(3):
             options.grid_columnconfigure(column, weight=1, uniform="options")
@@ -834,7 +845,7 @@ class App:
                                                   command=self.open_window_settings)
         self.window_settings_button.pack(fill="x", pady=(6, 0))
 
-        console = self.section_frame(body, "ACTIVITY LOG",
+        console = self.section_frame(log_parent, "ACTIVITY LOG",
                        "Shows what the app is doing during a run: detected items, "
                        "purchases, refreshes, timing information, and errors.\n\n"
                        "Use these messages to understand a pause or troubleshoot a failed run.", padding=8)
@@ -842,6 +853,7 @@ class App:
         log_frame = ttk.Frame(console)
         log_frame.pack(fill="both", expand=True)
         self.logbox = tk.Text(log_frame, state="disabled", wrap="word", font=("Monospace", 10),
+                              height=7,
                               background="#0a1119", foreground="#cbd6de", insertbackground="#e6d4a5",
                               borderwidth=0, highlightthickness=0, padx=10, pady=10)
         log_scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.logbox.yview)
@@ -1353,8 +1365,23 @@ class App:
         if self.worker:
             self.window_test.configure(state="disabled")
 
+    def show_activity_log(self):
+        if self.views is not None:
+            self.views.select(self.log_page)
+
     def log(self, line):
-        self.lines.append(line)
+        with self.activity_log_lock:
+            self.lines.append(line)
+            try:
+                self.activity_log.parent.mkdir(parents=True, exist_ok=True)
+                if self.activity_log.exists() and self.activity_log.stat().st_size >= 512 * 1024:
+                    self.activity_log.replace(self.activity_log.with_suffix(".log.1"))
+                with self.activity_log.open("a", encoding="utf-8") as handle:
+                    handle.write(f"{datetime.now().isoformat(timespec='seconds')}  {line}\n")
+            except OSError as err:
+                if not self.activity_log_error:
+                    self.lines.append(f"Could not save activity log ({self.activity_log}): {err}")
+                    self.activity_log_error = True
 
     def poll(self):
         active = bool(self.worker and self.worker.is_alive() and self.active_runner is not None)
@@ -1453,6 +1480,7 @@ class App:
                         self.log, self.stopped, self.stat_updates.append,
                         self.region_updates.append)
         self.active_runner = runner
+        self.show_activity_log()
         self.worker = threading.Thread(target=runner.run, daemon=True)
         self.worker.start()
 
@@ -1489,6 +1517,9 @@ class App:
                 self.log("WINDOW SETUP TEST PASSED. Ready to scan the shop.")
             except Exception as err:
                 self.log(f"WINDOW SETUP TEST FAILED: {type(err).__name__}: {err}")
+        if self.views is not None and self.window_dialog is not None and self.window_dialog.winfo_exists():
+            self.window_dialog.destroy()
+        self.show_activity_log()
         self.worker = threading.Thread(target=task, daemon=True)
         self.worker.start()
 
@@ -1577,7 +1608,6 @@ class App:
         self.root.destroy()
 
     def run(self):
-        self.lines = []
         self.root.mainloop()
 
 

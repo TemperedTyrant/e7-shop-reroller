@@ -37,7 +37,7 @@ jobs:
           "$app" --backend-check
           "$app" --ydotoold --help
           XDG_STATE_HOME="$RUNNER_TEMP/e7-state" "$app" --toggle-pause
-          xvfb-run -a -s '-screen 0 1280x800x24' "$app" --smoke-test
+          XDG_STATE_HOME="$RUNNER_TEMP/e7-state" xvfb-run -a -s '-screen 0 1280x800x24' "$app" --smoke-test
       - uses: actions/upload-artifact@v7
         with:
           archive: false

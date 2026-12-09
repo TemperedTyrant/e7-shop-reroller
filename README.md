@@ -63,6 +63,11 @@ Keep the tab open during the run.
 If the socket is missing and `/dev/uinput` isn't writable, send the diagnostic
 output before attempting a live run. If the file manager or Konsole reports a
 FUSE error, set `APPIMAGE_EXTRACT_AND_RUN=1` before the AppImage command.
+On the built-in display, set KDE display scale to 100% and use windowed mode
+in Epic Seven. The AppImage targets at most 1120×630 game content on the
+1280×800 display. A run or window test opens **Activity log** automatically on
+compact screens. The text log is saved at
+`~/.local/state/e7-shop-reroller/run-history/activity.log` by default.
 The preview still needs physical Steam Deck verification.
 
 ## Install on Windows 11 x64

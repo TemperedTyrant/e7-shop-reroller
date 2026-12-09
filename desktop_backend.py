@@ -1,4 +1,5 @@
 """Desktop operations used by the shared GUI and session runner."""
+import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,7 +25,8 @@ class LinuxBackend:
 
     def setup_window(self, region, stop_check, log):
         from window_setup import setup_window
-        return setup_window(region, stop_check=stop_check, log=log)
+        appimage = bool(getattr(sys, "frozen", False) and os.environ.get("APPIMAGE"))
+        return setup_window(region, stop_check=stop_check, log=log, compact_display=appimage)
 
     def capture_frame(self, region):
         from linux_shop import capture

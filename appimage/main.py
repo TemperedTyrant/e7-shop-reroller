@@ -42,10 +42,21 @@ def main():
     elif args == ["--backend-check"]:
         show_backend_status()
     elif args == ["--smoke-test"]:
-        from secret_shop_gui import smoke_test
+        from secret_shop_gui import App, smoke_test
 
         check_capture_plugins()
         smoke_test()
+        app = App()
+        try:
+            app.show_activity_log()
+            app.root.update()
+            if app.logbox.winfo_height() < 100:
+                raise RuntimeError("Activity log is clipped on a 1280×800 desktop")
+            app.log("AppImage smoke test")
+            if "AppImage smoke test" not in app.activity_log.read_text(encoding="utf-8"):
+                raise RuntimeError("Activity log was not written")
+        finally:
+            app.root.destroy()
         print("AppImage smoke test passed")
     elif not args:
         from secret_shop_gui import App

@@ -42,6 +42,19 @@ class WindowGeometryTest(unittest.TestCase):
         self.assertLessEqual(x + w, 1280)
         self.assertLessEqual(y + h, 800)
 
+    def test_appimage_leaves_room_around_game_on_steam_deck(self):
+        x, y, w, h = self.fit((100, 50, 1280, 720),
+                              [self.monitor(0, 0, 1280, 800)], (0, 32, 8, 40),
+                              compact_display=True)
+        self.assertEqual((w, h), (1120, 630))
+        self.assertGreaterEqual(x, 64)
+        self.assertGreaterEqual(y - 32, 48)
+
+    def test_appimage_keeps_normal_size_on_external_display(self):
+        rect = self.fit((100, 50, 1280, 720), [self.monitor(0, 0, 1920, 1080)],
+                        (0, 28, 0, 28), compact_display=True)
+        self.assertEqual(rect[2:], (1280, 720))
+
     def test_saved_coordinates_do_not_override_game_monitor(self):
         screens = [self.monitor(0, 360, 1920, 1080),
                    self.monitor(1920, 0, 1024, 768)]

@@ -79,7 +79,7 @@ def _select(window_id, actions):
             "else{" + actions + "output_result(JSON.stringify({status:'ok'}));}")
 
 
-def choose_content_region(region, screens, decorations, current_client=None):
+def choose_content_region(region, screens, decorations, current_client=None, *, compact_display=False):
     """Fit a 16:9 client on the display currently holding the game."""
     if not screens:
         raise RuntimeError("KWin reported no displays; cannot choose a safe game position")
@@ -104,7 +104,8 @@ def choose_content_region(region, screens, decorations, current_client=None):
     available_w = screen["width"] - extra_w - 2 * margin
     available_h = screen["height"] - extra_h - 2 * margin
     target_w = min(width, int(available_w), int(available_h * 16 / 9))
-    target_w = min(target_w, 1280)
+    max_width = 1120 if compact_display and screen["width"] <= 1280 and screen["height"] <= 800 else 1280
+    target_w = min(target_w, max_width)
     target_h = round(target_w * 9 / 16)
     if target_w < 960 or target_h < 540:
         raise RuntimeError("This display cannot fit the minimum safe 960x540 game content with window decorations")
@@ -113,7 +114,7 @@ def choose_content_region(region, screens, decorations, current_client=None):
     return (frame_x + left, frame_y + top, target_w, target_h)
 
 
-def setup_window(region, stop_check=lambda: None, log=lambda line: None):
+def setup_window(region, stop_check=lambda: None, log=lambda line: None, *, compact_display=False):
     """Set content rect, then verify KWin client geometry and screenshot pixels.
 
     Requires 1:1 compositor logical-to-screenshot coordinates; fail closed if
@@ -135,8 +136,10 @@ def setup_window(region, stop_check=lambda: None, log=lambda line: None):
     top = client["y"] - frame["y"]
     extra_w = frame["width"] - client["width"]
     extra_h = frame["height"] - client["height"]
-    x, y, width, height = choose_content_region(region, window.get("screens", []),
-                                                 (left, top, extra_w, extra_h), client)
+    screens = window.get("screens", [])
+    log(f"KWin reports client {client}, frame {frame}, logical displays {screens}")
+    x, y, width, height = choose_content_region(region, screens, (left, top, extra_w, extra_h),
+                                                client, compact_display=compact_display)
     if (x, y, width, height) != tuple(requested):
         log(f"Auto-fit game content to display: {(x, y, width, height)}")
     desired_frame = {"x": x - left, "y": y - top,
@@ -174,6 +177,8 @@ def setup_window(region, stop_check=lambda: None, log=lambda line: None):
         raise RuntimeError("Epic Seven content does not fit entirely on one display; "
                            "check window constraints and display layout")
     stop_check()
+    focus_window(window_id, stop_check=stop_check)
+    log("Epic Seven activated and verified as the foreground window")
     # Ensure the configured rectangle maps into the screenshot and contains
     # actual rendered pixels, rather than a black/fullscreen/other-monitor area.
     from tempfile import TemporaryDirectory
@@ -182,13 +187,18 @@ def setup_window(region, stop_check=lambda: None, log=lambda line: None):
         picture = Path(folder) / "screen.png"
         capture(picture)
         screenshot = cv2.imread(str(picture))
+    if screenshot is not None and compact_display and len(screens) == 1:
+        physical = (screenshot.shape[1], screenshot.shape[0])
+        logical = (screens[0]["width"], screens[0]["height"])
+        if physical != logical:
+            raise RuntimeError(f"Desktop scale does not match screenshot pixels: "
+                               f"KWin reports {logical}, capture is {physical}. "
+                               "Set KDE Display Configuration to 100% scale and retry.")
     if screenshot is None or x < 0 or y < 0 or x + width > screenshot.shape[1] or y + height > screenshot.shape[0]:
         raise RuntimeError("Verified window rectangle is outside screenshot bounds")
     crop = screenshot[y:y+height, x:x+width]
     if float(cv2.meanStdDev(crop)[1].mean()) < 8:
         raise RuntimeError("Game content screenshot is blank or obscured; refusing to start")
-    focus_window(window_id, stop_check=stop_check)
-    log("Epic Seven activated and verified as the foreground window")
     log(f"Window setup verified: actual content {geometry}; capture {screenshot.shape[1]}x{screenshot.shape[0]}")
     if geometry != tuple(region):
         log(f"Game adjusted content size from {tuple(region)} to {geometry}; using measured coordinates")

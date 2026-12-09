@@ -15,7 +15,7 @@ Tests do not launch the game or send mouse input. They cover limit arithmetic,
 expected values, dynamic scaling, monitor selection, and synthetic template
 matching including duplicate currency offers and Buy label states. Recognition
 tests require OpenCV and report **skipped** when it is unavailable. The
-[offline tests workflow](.github/workflows/offline-tests.yml) and the platform
+[offline tests workflow](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/offline-tests.yml) and the platform
 build workflows install the relevant dependencies. Use manual live testing to
 verify capture, focus and input behavior in the game.
 
@@ -49,8 +49,7 @@ loss, overlays, and resizing stop game input.
 
 Add the new release notes to `CHANGELOG.md` under a heading such as
 `## 1.4.0 — Unreleased` and merge them into `main`. Open
-[Prepare and publish version](.github/workflows/publish-version.yml) in Actions,
-select **Run workflow** from `main`, and enter the version without `v`.
+[Prepare and publish version](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/publish-version.yml) and select **Run workflow** from `main`, and enter the version without `v`.
 The workflow dates the changelog entry and updates the Arch package filenames
 in the README before tagging.
 
@@ -82,7 +81,7 @@ would change the archive hash. For that reason, use the *post-tag* pinned
 `arch/PKGBUILD.aur.template` from `main` when submitting to AUR. The tag
 itself contains the placeholder that was used before the checksum existed.
 
-The separate [Build Arch release package](.github/workflows/arch-release-package.yml)
+The separate [Build Arch release package](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/arch-release-package.yml)
 workflow can attach the Arch package and checksum to a published release. It
 runs manually or on a release-published event. It reads the recipe from `main`,
 so the recipe's version and verified source checksum must match the requested

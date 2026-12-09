@@ -77,7 +77,7 @@ require you to sign in for an Actions download.
 
 1. Extract the **entire** ZIP and run `E7-Shop-Reroller.exe` from the extracted
    `E7-Shop-Reroller` folder. Keep the EXE and its `_internal` folder together.
-   The bundle includes the Python runtime and runs as a standard user.
+   The bundle includes the Python runtime.
 2. Open the Secret Shop at the top of the list. Use a 16:9 game window with at
    least 960×540 client pixels, entirely on one monitor.
 3. Run **Window setup & calibration… → Test Window Setup**. The app restores
@@ -93,7 +93,7 @@ require you to sign in for an Actions download.
 Windows measures the game's current client area in physical pixels. It uses
 the existing window size and position. Covering, moving, minimizing, resizing, or
 switching away from the game prevents further automation until the applicable
-window checks pass. Launch both programs as your standard user.
+window checks pass.
 
 For a released ZIP, you can verify its SHA-256 using the accompanying
 `windows.sha256` file. Run the following from the folder with both downloads:
@@ -106,6 +106,11 @@ if ($actual -ne $expected) { throw 'Windows ZIP checksum mismatch' }
 
 To upgrade, exit the app and extract the new ZIP into a fresh folder. Your
 settings and history are stored under `%LOCALAPPDATA%\e7-shop-reroller`.
+
+### Launch the reroller
+
+- **Steam:** Open `E7-Shop-Reroller.exe` normally.
+- **STOVE:** Right-click `E7-Shop-Reroller.exe` and choose **Run as administrator**.
 
 ## Install on Arch Linux
 

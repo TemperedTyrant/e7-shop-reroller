@@ -21,6 +21,9 @@ VK_ESCAPE = 0x1B
 PMV2 = -4
 LEFT_DOWN = 0x0002
 LEFT_UP = 0x0004
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
+DWMWA_CLOAKED = 14
+LWA_ALPHA = 0x00000002
 
 
 class MonitorInfo(ct.Structure):
@@ -50,10 +53,15 @@ def use_physical_pixels():
             raise RuntimeError("E7 Shop Reroller requires per-monitor V2 DPI awareness")
 
 
+def _windows_error(operation):
+    error = ct.WinError(ct.get_last_error())
+    return RuntimeError(f"{operation} failed: {error}")
+
+
 def _overlaps(rect, region):
     x, y, w, h = region
-    return (rect.left < x + w and x < rect.right and
-            rect.top < y + h and y < rect.bottom)
+    return (max(rect.left, x) < min(rect.right, x + w) and
+            max(rect.top, y) < min(rect.bottom, y + h))
 
 
 class Win32:
@@ -68,6 +76,7 @@ class Win32:
             ("IsWindowVisible", wt.BOOL, wt.HWND),
             ("IsIconic", wt.BOOL, wt.HWND),
             ("GetWindowTextW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int),
+            ("GetClassNameW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int),
             ("GetWindowThreadProcessId", wt.DWORD, wt.HWND, ct.POINTER(wt.DWORD)),
             ("GetClientRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT)),
             ("ClientToScreen", wt.BOOL, wt.HWND, ct.POINTER(wt.POINT)),
@@ -78,6 +87,8 @@ class Win32:
             ("ShowWindowAsync", wt.BOOL, wt.HWND, ct.c_int),
             ("GetWindow", wt.HWND, wt.HWND, wt.UINT),
             ("GetWindowRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT)),
+            ("GetLayeredWindowAttributes", wt.BOOL, wt.HWND,
+             ct.POINTER(wt.DWORD), ct.POINTER(wt.BYTE), ct.POINTER(wt.DWORD)),
             ("WindowFromPoint", wt.HWND, wt.POINT),
             ("GetAncestor", wt.HWND, wt.HWND, wt.UINT),
             ("GetCursorPos", wt.BOOL, ct.POINTER(wt.POINT)),
@@ -116,14 +127,15 @@ class Win32:
             return True
 
         if not self.user.EnumWindows(visit, 0):
-            raise ct.WinError(ct.get_last_error())
+            raise _windows_error("EnumWindows")
         if len(found) != 1:
             raise RuntimeError(f"Expected one Epic Seven window, found {len(found)}")
         return found[0]
 
     def cloaked(self, hwnd):
         value = wt.DWORD()
-        if self.dwm.DwmGetWindowAttribute(hwnd, 14, ct.byref(value), ct.sizeof(value)) != 0:
+        if self.dwm.DwmGetWindowAttribute(
+                hwnd, DWMWA_CLOAKED, ct.byref(value), ct.sizeof(value)) != 0:
             return False
         return bool(value.value)
 
@@ -135,9 +147,10 @@ class Win32:
                 self.user.IsIconic(hwnd) or self.cloaked(hwnd)):
             raise RuntimeError("Epic Seven is closed, minimized, or hidden")
         rect, origin = wt.RECT(), wt.POINT()
-        if not (self.user.GetClientRect(hwnd, ct.byref(rect)) and
-                self.user.ClientToScreen(hwnd, ct.byref(origin))):
-            raise ct.WinError(ct.get_last_error())
+        if not self.user.GetClientRect(hwnd, ct.byref(rect)):
+            raise _windows_error("GetClientRect")
+        if not self.user.ClientToScreen(hwnd, ct.byref(origin)):
+            raise _windows_error("ClientToScreen")
         w, h = rect.right, rect.bottom
         # A desktop crop crossing monitors can include off-screen pixels.
         info = MonitorInfo(size=ct.sizeof(MonitorInfo))
@@ -158,26 +171,55 @@ class Win32:
             self.user.ShowWindowAsync(hwnd, SW_RESTORE)
         self.user.SetForegroundWindow(hwnd)
 
-    def unobscured(self, hwnd, region):
+    def visible_bounds(self, hwnd):
+        rect = wt.RECT()
+        # DWM returns physical pixels and excludes the invisible resize frame.
+        if self.dwm.DwmGetWindowAttribute(
+                hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ct.byref(rect), ct.sizeof(rect)) == 0:
+            return rect
+        if self.user.GetWindowRect(hwnd, ct.byref(rect)):
+            return rect
+        return None
+
+    def fully_transparent(self, hwnd):
+        """Trust only explicit window-wide zero opacity reported by Windows."""
+        alpha = wt.BYTE()
+        flags = wt.DWORD()
+        return (bool(self.user.GetLayeredWindowAttributes(
+                    hwnd, None, ct.byref(alpha), ct.byref(flags)))
+                and bool(flags.value & LWA_ALPHA) and alpha.value == 0)
+
+    def overlapping_window(self, hwnd, region):
         # GW_HWNDPREV walks windows above the target in Z order.
         seen = {hwnd}
         while other := self.user.GetWindow(hwnd, 3):
             if other in seen:
-                return False
+                return "could not verify Windows window order"
             seen.add(other)
             hwnd = other
-            if (self.user.IsWindowVisible(other) and not self.user.IsIconic(other)
-                    and not self.cloaked(other)):
-                rect = wt.RECT()
-                if not self.user.GetWindowRect(other, ct.byref(rect)) or _overlaps(rect, region):
-                    return False
-        return True
+            if (not self.user.IsWindowVisible(other) or self.user.IsIconic(other)
+                    or self.cloaked(other)):
+                continue
+            rect = self.visible_bounds(other)
+            if rect is not None and not _overlaps(rect, region):
+                continue
+            if self.fully_transparent(other):
+                continue
+            name = ct.create_unicode_buffer(256)
+            self.user.GetClassNameW(other, name, len(name))
+            _, pid = self.identity(other)
+            bounds = (rect.left, rect.top, rect.right, rect.bottom) if rect is not None else "unavailable"
+            return f"class {name.value or 'unknown'}, PID {pid}, bounds {bounds}"
+        return None
 
     def capture(self, region):
         from PIL import ImageGrab
         x, y, w, h = region
-        image = ImageGrab.grab((x, y, x + w, y + h), all_screens=True,
-                               include_layered_windows=True)
+        try:
+            image = ImageGrab.grab((x, y, x + w, y + h), all_screens=True,
+                                   include_layered_windows=True)
+        except OSError as error:
+            raise RuntimeError(f"Windows screen capture failed: {error}") from error
         return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
 
     def owns_point(self, hwnd, point):
@@ -187,12 +229,12 @@ class Win32:
     def cursor(self):
         point = wt.POINT()
         if not self.user.GetCursorPos(ct.byref(point)):
-            raise ct.WinError(ct.get_last_error())
+            raise _windows_error("GetCursorPos")
         return point.x, point.y
 
     def move(self, point):
         if not self.user.SetCursorPos(*point):
-            raise ct.WinError(ct.get_last_error())
+            raise _windows_error("SetCursorPos")
 
     def key_down(self, key):
         return bool(self.user.GetAsyncKeyState(key) & 0x8000)
@@ -267,8 +309,9 @@ class WindowsBackend:
             raise RuntimeError("Epic Seven must be the foreground window")
         if self.api.client_region(self.hwnd) != region:
             raise RuntimeError("Epic Seven moved or changed size; recheck window setup")
-        if not self.api.unobscured(self.hwnd, region):
-            raise RuntimeError("Another window overlaps Epic Seven")
+        blocker = self.api.overlapping_window(self.hwnd, region)
+        if blocker is not None:
+            raise RuntimeError(f"Another window overlaps Epic Seven ({blocker})")
 
     def capture_frame(self, region):
         self._verify(region)

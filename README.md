@@ -59,7 +59,7 @@ require you to sign in for an Actions download.
 Windows measures the game's current client area in physical pixels. It uses
 the existing window size and position. Covering, moving, minimizing, resizing, or
 switching away from the game prevents further automation until the applicable
-window checks pass. Launch both programs as your standard user.
+window checks pass. Start with a normal launch of both programs.
 
 For a released ZIP, you can verify its SHA-256 using the accompanying
 `windows.sha256` file. Run the following from the folder with both downloads:
@@ -72,6 +72,22 @@ if ($actual -ne $expected) { throw 'Windows ZIP checksum mismatch' }
 
 To upgrade, exit the app and extract the new ZIP into a fresh folder. Your
 settings and history are stored under `%LOCALAPPDATA%\e7-shop-reroller`.
+
+### STOVE launcher and Windows permissions
+
+Start the reroller normally for Steam. If you launch Epic Seven through STOVE
+and the game is running as administrator, Windows can block live mouse input
+from a reroller running at standard privileges. **Test scan (read-only)** can
+still work in this situation. To check the game process, enable the **Elevated**
+column in Task Manager's **Details** tab.
+
+If Epic Seven shows **Elevated: Yes**, live runs can require matching privileges.
+Verify the Windows ZIP against the release checksum above, then close the
+reroller. Right-click the extracted `E7-Shop-Reroller.exe`, choose **Run as
+administrator**, and review the Windows consent prompt. Use a normal launch
+for read-only scans or when the game runs at standard privileges.
+
+[Microsoft's documentation on Windows input privileges](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)
 
 ## Install on Arch Linux
 

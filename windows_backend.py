@@ -53,6 +53,11 @@ def use_physical_pixels():
             raise RuntimeError("E7 Shop Reroller requires per-monitor V2 DPI awareness")
 
 
+def _windows_error(operation):
+    error = ct.WinError(ct.get_last_error())
+    return RuntimeError(f"{operation} failed: {error}")
+
+
 def _overlaps(rect, region):
     x, y, w, h = region
     return (max(rect.left, x) < min(rect.right, x + w) and
@@ -122,7 +127,7 @@ class Win32:
             return True
 
         if not self.user.EnumWindows(visit, 0):
-            raise ct.WinError(ct.get_last_error())
+            raise _windows_error("EnumWindows")
         if len(found) != 1:
             raise RuntimeError(f"Expected one Epic Seven window, found {len(found)}")
         return found[0]
@@ -142,9 +147,10 @@ class Win32:
                 self.user.IsIconic(hwnd) or self.cloaked(hwnd)):
             raise RuntimeError("Epic Seven is closed, minimized, or hidden")
         rect, origin = wt.RECT(), wt.POINT()
-        if not (self.user.GetClientRect(hwnd, ct.byref(rect)) and
-                self.user.ClientToScreen(hwnd, ct.byref(origin))):
-            raise ct.WinError(ct.get_last_error())
+        if not self.user.GetClientRect(hwnd, ct.byref(rect)):
+            raise _windows_error("GetClientRect")
+        if not self.user.ClientToScreen(hwnd, ct.byref(origin)):
+            raise _windows_error("ClientToScreen")
         w, h = rect.right, rect.bottom
         # A desktop crop crossing monitors can include off-screen pixels.
         info = MonitorInfo(size=ct.sizeof(MonitorInfo))
@@ -209,8 +215,11 @@ class Win32:
     def capture(self, region):
         from PIL import ImageGrab
         x, y, w, h = region
-        image = ImageGrab.grab((x, y, x + w, y + h), all_screens=True,
-                               include_layered_windows=True)
+        try:
+            image = ImageGrab.grab((x, y, x + w, y + h), all_screens=True,
+                                   include_layered_windows=True)
+        except OSError as error:
+            raise RuntimeError(f"Windows screen capture failed: {error}") from error
         return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
 
     def owns_point(self, hwnd, point):
@@ -220,12 +229,12 @@ class Win32:
     def cursor(self):
         point = wt.POINT()
         if not self.user.GetCursorPos(ct.byref(point)):
-            raise ct.WinError(ct.get_last_error())
+            raise _windows_error("GetCursorPos")
         return point.x, point.y
 
     def move(self, point):
         if not self.user.SetCursorPos(*point):
-            raise ct.WinError(ct.get_last_error())
+            raise _windows_error("SetCursorPos")
 
     def key_down(self, key):
         return bool(self.user.GetAsyncKeyState(key) & 0x8000)

@@ -257,6 +257,19 @@ class WindowsBackendTest(unittest.TestCase):
                 blocker = api.overlapping_window(42, (0, 0, 100, 100))
                 self.assertEqual(blocker is None, expected_clear)
 
+    def test_native_cursor_errors_identify_the_failing_operation(self):
+        api = windows_backend.Win32.__new__(windows_backend.Win32)
+        api.user = Mock()
+        api.user.GetCursorPos.return_value = False
+        api.user.SetCursorPos.return_value = False
+        with patch.object(ctypes, "get_last_error", return_value=5, create=True), patch.object(
+                ctypes, "WinError", return_value=PermissionError("[WinError 5] Access is denied"),
+                create=True):
+            with self.assertRaisesRegex(RuntimeError, r"GetCursorPos.*WinError 5"):
+                api.cursor()
+            with self.assertRaisesRegex(RuntimeError, r"SetCursorPos.*WinError 5"):
+                api.move((10, 20))
+
     def test_capture_rechecks_focus_after_grab(self):
         self.setup_game()
         original = self.api.capture

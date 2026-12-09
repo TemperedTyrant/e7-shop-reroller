@@ -15,7 +15,7 @@ depends=(
   'xdg-desktop-portal-kde'
 )
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('REPLACE_WITH_VERIFIED_SHA256')
+sha256sums=('5d627df5f2c2e5baefd3301305c954531f2dc312acea5ccf0151893ab6fa0db6')
 
 check() {
   cd "${srcdir}/${pkgname}-${pkgver}"

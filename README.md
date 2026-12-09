@@ -43,7 +43,7 @@ require you to sign in for an Actions download.
 
 1. Extract the **entire** ZIP and run `E7-Shop-Reroller.exe` from the extracted
    `E7-Shop-Reroller` folder. Keep the EXE and its `_internal` folder together.
-   The bundle includes the Python runtime and runs as a standard user.
+   The bundle includes the Python runtime.
 2. Open the Secret Shop at the top of the list. Use a 16:9 game window with at
    least 960×540 client pixels, entirely on one monitor.
 3. Run **Window setup & calibration… → Test Window Setup**. The app restores
@@ -59,7 +59,7 @@ require you to sign in for an Actions download.
 Windows measures the game's current client area in physical pixels. It uses
 the existing window size and position. Covering, moving, minimizing, resizing, or
 switching away from the game prevents further automation until the applicable
-window checks pass. Start with a normal launch of both programs.
+window checks pass.
 
 For a released ZIP, you can verify its SHA-256 using the accompanying
 `windows.sha256` file. Run the following from the folder with both downloads:
@@ -73,21 +73,10 @@ if ($actual -ne $expected) { throw 'Windows ZIP checksum mismatch' }
 To upgrade, exit the app and extract the new ZIP into a fresh folder. Your
 settings and history are stored under `%LOCALAPPDATA%\e7-shop-reroller`.
 
-### STOVE launcher and Windows permissions
+### Launch the reroller
 
-Start the reroller normally for Steam. If you launch Epic Seven through STOVE
-and the game is running as administrator, Windows can block live mouse input
-from a reroller running at standard privileges. **Test scan (read-only)** can
-still work in this situation. To check the game process, enable the **Elevated**
-column in Task Manager's **Details** tab.
-
-If Epic Seven shows **Elevated: Yes**, live runs can require matching privileges.
-Verify the Windows ZIP against the release checksum above, then close the
-reroller. Right-click the extracted `E7-Shop-Reroller.exe`, choose **Run as
-administrator**, and review the Windows consent prompt. Use a normal launch
-for read-only scans or when the game runs at standard privileges.
-
-[Microsoft's documentation on Windows input privileges](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)
+- **Steam:** Open `E7-Shop-Reroller.exe` normally.
+- **STOVE:** Right-click `E7-Shop-Reroller.exe` and choose **Run as administrator**.
 
 ## Install on Arch Linux
 

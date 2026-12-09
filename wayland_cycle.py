@@ -17,7 +17,13 @@ from shop_vision import scan as scan_frame
 
 
 def ydo(*args):
-    subprocess.run(["ydotool", *map(str, args)], check=True, timeout=10)
+    try:
+        subprocess.run(["ydotool", *map(str, args)], check=True, timeout=10,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, errors="replace")
+    except subprocess.CalledProcessError as err:
+        detail = err.stdout.strip() if err.stdout else "no error text from ydotool"
+        raise RuntimeError(f"ydotool {args[0]} failed (exit {err.returncode}): {detail}") from err
 
 
 def cursor_position():

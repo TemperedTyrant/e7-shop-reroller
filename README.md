@@ -51,17 +51,10 @@ KWin, Spectacle, and KDE screen-sharing portal. Run **Test Window Setup** and
 opens a sharing picker. Live runs require a working `ydotoold` socket as on
 Arch Linux.
 
-If the diagnostic prints `/dev/uinput writable: True` and no daemon is running,
-launch the bundled daemon from a separate Konsole tab as your normal user.
-Keep the tab open during the run.
-
-```sh
-./E7-Shop-Reroller-SteamDeck-x86_64.AppImage --ydotoold \
-    --socket-path "$XDG_RUNTIME_DIR/.ydotool_socket" --socket-perm 0600
-```
-
-If the socket is missing and `/dev/uinput` isn't writable, send the diagnostic
-output before attempting a live run. If the file manager or Konsole reports a
+The AppImage reuses a listening daemon. If none is listening and
+`/dev/uinput` is writable, it starts the bundled daemon and stops it when the
+app closes. The activity log includes daemon startup and input errors.
+If the file manager or Konsole reports a
 FUSE error, set `APPIMAGE_EXTRACT_AND_RUN=1` before the AppImage command.
 On the built-in display, set KDE display scale to 100% and use windowed mode
 in Epic Seven. The AppImage targets at most 1120×630 game content on the

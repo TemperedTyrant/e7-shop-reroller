@@ -3,13 +3,13 @@
 ## Supported versions
 
 Security fixes are considered for the latest published release of E7 Shop
-Reroller. Older releases may not receive separate updates.
+Reroller. Older releases may not receive separate updates. GitHub Actions
+preview builds are unsupported.
 
 | Version | Security support |
 | --- | --- |
 | Latest published release (Arch Linux, Windows, Steam Deck) | Supported |
 | Older releases | Update to the [latest release](https://github.com/TemperedTyrant/e7-shop-reroller/releases/latest) |
-| Actions preview builds (Windows ZIP and Steam Deck AppImage) | Include the commit SHA or Actions run URL when reporting |
 
 ## Report a vulnerability privately
 

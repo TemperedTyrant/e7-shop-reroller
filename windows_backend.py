@@ -23,6 +23,7 @@ LEFT_DOWN = 0x0002
 LEFT_UP = 0x0004
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
+LWA_ALPHA = 0x00000002
 
 
 class MonitorInfo(ct.Structure):
@@ -81,6 +82,8 @@ class Win32:
             ("ShowWindowAsync", wt.BOOL, wt.HWND, ct.c_int),
             ("GetWindow", wt.HWND, wt.HWND, wt.UINT),
             ("GetWindowRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT)),
+            ("GetLayeredWindowAttributes", wt.BOOL, wt.HWND,
+             ct.POINTER(wt.DWORD), ct.POINTER(wt.BYTE), ct.POINTER(wt.DWORD)),
             ("WindowFromPoint", wt.HWND, wt.POINT),
             ("GetAncestor", wt.HWND, wt.HWND, wt.UINT),
             ("GetCursorPos", wt.BOOL, ct.POINTER(wt.POINT)),
@@ -172,6 +175,14 @@ class Win32:
             return rect
         return None
 
+    def fully_transparent(self, hwnd):
+        """Trust only explicit window-wide zero opacity reported by Windows."""
+        alpha = wt.BYTE()
+        flags = wt.DWORD()
+        return (bool(self.user.GetLayeredWindowAttributes(
+                    hwnd, None, ct.byref(alpha), ct.byref(flags)))
+                and bool(flags.value & LWA_ALPHA) and alpha.value == 0)
+
     def overlapping_window(self, hwnd, region):
         # GW_HWNDPREV walks windows above the target in Z order.
         seen = {hwnd}
@@ -185,6 +196,8 @@ class Win32:
                 continue
             rect = self.visible_bounds(other)
             if rect is not None and not _overlaps(rect, region):
+                continue
+            if self.fully_transparent(other):
                 continue
             name = ct.create_unicode_buffer(256)
             self.user.GetClassNameW(other, name, len(name))

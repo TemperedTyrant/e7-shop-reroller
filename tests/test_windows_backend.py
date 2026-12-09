@@ -195,6 +195,7 @@ class WindowsBackendTest(unittest.TestCase):
         api.user.GetWindow.side_effect = lambda hwnd, _: 99 if hwnd == 42 else 0
         api.user.IsWindowVisible.return_value = True
         api.user.IsIconic.return_value = False
+        api.user.GetLayeredWindowAttributes.return_value = False
         api.cloaked = Mock(return_value=False)
         api.identity = Mock(return_value=(20, 321))
         region = (-1024, 0, 1024, 576)
@@ -228,6 +229,33 @@ class WindowsBackendTest(unittest.TestCase):
         api.user.GetWindowRect.side_effect = None
         api.user.GetWindowRect.return_value = False
         self.assertIn("bounds unavailable", api.overlapping_window(42, region))
+
+    def test_overlap_skips_only_windows_with_confirmed_zero_opacity(self):
+        api = windows_backend.Win32.__new__(windows_backend.Win32)
+        api.user = Mock()
+        api.user.GetWindow.side_effect = lambda hwnd, _: 99 if hwnd == 42 else 0
+        api.user.IsWindowVisible.return_value = True
+        api.user.IsIconic.return_value = False
+        api.cloaked = Mock(return_value=False)
+        api.identity = Mock(return_value=(20, 321))
+        api.visible_bounds = Mock(return_value=windows_backend.wt.RECT(0, 0, 100, 100))
+
+        def attributes(success, flags, alpha):
+            def query(hwnd, color, alpha_out, flags_out):
+                alpha_out._obj.value = alpha
+                flags_out._obj.value = flags
+                return success
+            return query
+
+        for success, flags, alpha, expected_clear in [
+                (True, windows_backend.LWA_ALPHA, 0, True),
+                (True, windows_backend.LWA_ALPHA, 1, False),
+                (True, 1, 0, False),  # Color key alone does not prove transparency.
+                (False, windows_backend.LWA_ALPHA, 0, False)]:
+            with self.subTest(success=success, flags=flags, alpha=alpha):
+                api.user.GetLayeredWindowAttributes.side_effect = attributes(success, flags, alpha)
+                blocker = api.overlapping_window(42, (0, 0, 100, 100))
+                self.assertEqual(blocker is None, expected_clear)
 
     def test_capture_rechecks_focus_after_grab(self):
         self.setup_game()

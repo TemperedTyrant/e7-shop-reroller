@@ -14,9 +14,10 @@ python -B -m unittest discover -s tests -v
 Tests do not launch the game or send mouse input. They cover limit arithmetic,
 expected values, dynamic scaling, monitor selection, and synthetic template
 matching including duplicate currency offers and Buy label states. Recognition
-tests require OpenCV; if missing, they report **skipped**. A GitHub Actions job
-installs these dependencies before running the complete suite. Manual live
-testing is still required for KWin, PipeWire, clicking, and actual game animations.
+tests require OpenCV and report **skipped** when it is unavailable. The
+[offline tests workflow](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/offline-tests.yml) and the platform
+build workflows install the relevant dependencies. Use manual live testing to
+verify capture, focus and input behavior in the game.
 
 ## Build the Windows x64 executable
 
@@ -38,27 +39,19 @@ as `dist/E7-Shop-Reroller-windows-x64.zip`. Distribute the ZIP so the runtime
 and assets reach users with the EXE. The **Windows preview** workflow uses
 the same build script and uploads its output as an Actions artifact.
 
-Windows live tests with the PC client covered foreground activation,
-Covenant Bookmark and Friendship Point purchasing, and the full 10-refresh
-limit with 11 shops reviewed. On a clean Windows 11 x64 machine, extract the
-ZIP and verify startup as a standard user. For additional live coverage, test
-a minimized game, a scaled secondary monitor, and Mystic Medal purchases.
-Verify that focus loss, overlays, and resizing stop game input.
-
-### One executable file
-
-The current portable ZIP contains a real Windows EXE and needs no installer.
-Shipping a single, standalone EXE would require a separate PyInstaller
-`--onefile` build. It extracts its dependencies to a temporary folder at
-startup. Smoke-test that build, including first launch and assets, before
-publishing it as a separate download.
+On a clean Windows 11 x64 machine, extract the ZIP and verify startup.
+Follow the [Steam and STOVE launch instructions](README.md#install-on-windows-11-x64)
+when checking each client. For additional live coverage, test a minimized game,
+a scaled secondary monitor, and Mystic Medal purchases. Verify that focus
+loss, overlays, and resizing stop game input.
 
 ## Publish Arch Linux, Windows, and Steam Deck together
 
-**To publish a new version**, first add its release notes to `CHANGELOG.md`
-under an unreleased heading such as `## 1.3.0 — Unreleased` and merge them
-into `main`. Then run **Actions → Prepare and publish version → Run workflow**
-from `main` and enter the version **without** `v` (for example `1.3.0`).
+Add the new release notes to `CHANGELOG.md` under a heading such as
+`## 1.4.0 — Unreleased` and merge them into `main`. Open
+[Prepare and publish version](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/publish-version.yml) and select **Run workflow** from `main`, and enter the version without `v`.
+The workflow dates the changelog entry and updates the Arch package filenames
+in the README before tagging.
 
 The workflow updates the Arch packaging version, tags the release source, and
 pins its verified archive checksum in a follow-up commit. Arch Linux, Windows
@@ -76,21 +69,25 @@ only after all six assets are present.
 | Windows x64 | `E7-Shop-Reroller-windows-x64.zip`, `windows.sha256` |
 | Steam Deck x86-64 | `E7-Shop-Reroller-SteamDeck-x86_64.AppImage`, `steamdeck.sha256` |
 
-If a build fails after tagging, dispatch the workflow again with the same
-version. It verifies and reuses the tag. If publishing fails after creating
-the draft, inspect the draft and its assets before retrying. The workflow
-preserves existing releases and their assets. Windows uses an unsigned EXE.
+If the tag exists and GitHub has no release entry for it, dispatch the same
+version again. The workflow verifies and reuses the existing tag and requires the
+Arch recipe on `main` to match that version. An existing release entry, including
+a draft, blocks a fresh dispatch. If a failed run left a draft, inspect its
+assets and compare them with the verified build artifacts before completing it.
+Windows uses an unsigned EXE.
 
 Release tags cannot safely contain their own archive SHA256 because that
 would change the archive hash. For that reason, use the *post-tag* pinned
 `arch/PKGBUILD.aur.template` from `main` when submitting to AUR. The tag
 itself contains the placeholder that was used before the checksum existed.
 
-The separate **Actions → Build Arch release package → Run workflow** remains
-available to rebuild an existing published release (for example `v1.0.0`).
-It also runs for independently published releases, but pushes of tags by
-themselves no longer trigger it. Rebuilds refuse to replace existing assets.
-The Arch build also stores `.SRCINFO` in its Actions artifact for 30 days.
+The separate [Build Arch release package](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/arch-release-package.yml)
+workflow can attach the Arch package and checksum to a published release. It
+runs manually or on a release-published event. It reads the recipe from `main`,
+so the recipe's version and verified source checksum must match the requested
+tag. If both assets already exist, it keeps them. A release with only one of
+the two assets causes the upload step to fail. The Arch build also stores
+`.SRCINFO` in its Actions artifact for 30 days.
 
 The automated release requires workflow permission to create commits and tags
 on `main`. Branch rules that restrict GitHub Actions from pushing will
@@ -126,3 +123,11 @@ entry point, and recognition under a 1280×800 virtual display. On a Deck,
 verify both capture modes, window placement, a small supervised refresh,
 and the Pause/Resume shortcut. Test the stock host permissions before
 guiding users through any input daemon setup.
+
+## Expected item counts
+
+Expected item counts use the published Level 13 per-slot rates (Covenant
+0.6602509%, Mystic 0.1700646%, Friendship 19.1772874%) and the **provisional**
+probability of at least one occurrence across six slots:
+shops × (1 - (1 - rate)^6). This assumes at most one offer per currency per
+shop and is not a confirmed game-generation rule or a guarantee.

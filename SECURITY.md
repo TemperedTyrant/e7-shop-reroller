@@ -7,9 +7,9 @@ Reroller. Older releases may not receive separate updates.
 
 | Version | Security support |
 | --- | --- |
-| Latest v1.x release | Supported |
-| Older releases | Update to the latest release |
-| Windows preview artifacts | Report with the Git commit or Actions run URL |
+| Latest published release (Arch Linux, Windows, Steam Deck) | Supported |
+| Older releases | Update to the [latest release](https://github.com/TemperedTyrant/e7-shop-reroller/releases/latest) |
+| Actions preview builds (Windows ZIP and Steam Deck AppImage) | Include the commit SHA or Actions run URL when reporting |
 
 ## Report a vulnerability privately
 
@@ -18,9 +18,10 @@ information, or proof-of-concept exploits in a public GitHub issue.**
 
 1. Open the repository's [Security Advisories](https://github.com/TemperedTyrant/e7-shop-reroller/security/advisories).
 2. Select **Report a vulnerability** to submit a private report.
-3. Include the affected version, environment, impact, reproduction steps,
-   and a suggested fix if available. Share sensitive evidence only through
-   the private report.
+3. Include the affected version, platform, package filename, impact, and steps
+   to reproduce. For a suspected download integrity issue, include the download
+   URL and observed SHA-256 if available. Redact credentials and personal
+   information from logs and screenshots before attaching them to the report.
 
 If **Report a vulnerability** is unavailable, open a public issue **without
 vulnerability details** asking the maintainer to provide a private reporting

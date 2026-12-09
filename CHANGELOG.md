@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0 — Unreleased
+
+- Added an x86-64 Steam Deck AppImage for SteamOS Desktop Mode with KDE Plasma
+  Wayland, including read-only scans, live controls, and a compact activity log.
+- Improved Windows overlap detection and diagnostics for overlays. Documented
+  how to launch the reroller with the Steam and STOVE clients.
+- GitHub releases now include the Steam Deck AppImage and its SHA-256 checksum
+  alongside the Arch package and the unsigned Windows ZIP.
+
 ## 1.2.0 — 2026-12-08
 
 - Windows 11 x64 support for the PC client, including window activation,

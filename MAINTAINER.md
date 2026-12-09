@@ -53,27 +53,28 @@ Shipping a single, standalone EXE would require a separate PyInstaller
 startup. Smoke-test that build, including first launch and assets, before
 publishing it as a separate download.
 
-## Publish Arch Linux and Windows together
+## Publish Arch Linux, Windows, and Steam Deck together
 
 **To publish a new version**, first add its release notes to `CHANGELOG.md`
-under an unreleased heading such as `## 1.2.0 — Unreleased` and merge them
+under an unreleased heading such as `## 1.3.0 — Unreleased` and merge them
 into `main`. Then run **Actions → Prepare and publish version → Run workflow**
-from `main` and enter the version **without** `v` (for example `1.2.0`).
+from `main` and enter the version **without** `v` (for example `1.3.0`).
 
 The workflow updates the Arch packaging version, tags the release source, and
-pins its verified archive checksum in a follow-up commit. Arch Linux and
-Windows x64 build in parallel. Both use the same tagged source. The Windows
-build runs the offline tests and launches the bundled EXE for a smoke test.
-The Arch build runs its package checks in the Arch Linux container.
+pins its verified archive checksum in a follow-up commit. Arch Linux, Windows
+x64, and Steam Deck build in parallel from the same tagged source. The Arch
+build runs package checks in an Arch Linux container. The Windows and Steam
+Deck builds run the offline tests and smoke-test their packaged executables.
 
-After both jobs pass, the publishing job verifies their SHA-256 checksums and
-stages all four assets on a draft GitHub release. It publishes only after all
-four assets are present.
+After all three builds pass, the publishing job verifies their SHA-256
+checksums and stages all six assets on a draft GitHub release. It publishes
+only after all six assets are present.
 
 | Platform | Release assets |
 | --- | --- |
 | Arch Linux x86-64 | `e7-shop-reroller-<version>-1-x86_64.pkg.tar.zst`, `package.sha256` |
 | Windows x64 | `E7-Shop-Reroller-windows-x64.zip`, `windows.sha256` |
+| Steam Deck x86-64 | `E7-Shop-Reroller-SteamDeck-x86_64.AppImage`, `steamdeck.sha256` |
 
 If a build fails after tagging, dispatch the workflow again with the same
 version. It verifies and reuses the tag. If publishing fails after creating

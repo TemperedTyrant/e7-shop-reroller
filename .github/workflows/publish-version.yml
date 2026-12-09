@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'New version, without v (for example 1.2.0)'
+        description: 'New version, without v (for example 1.3.0)'
         required: true
         type: string
 
@@ -140,9 +140,16 @@ jobs:
     with:
       tag: ${{ needs.prepare.outputs.tag }}
 
+  steamdeck:
+    name: Build Steam Deck AppImage
+    needs: prepare
+    uses: ./.github/workflows/steamdeck-preview.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+
   publish:
-    name: Publish both platforms
-    needs: [prepare, arch, windows]
+    name: Publish verified release assets
+    needs: [prepare, arch, windows, steamdeck]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -163,16 +170,29 @@ jobs:
           name: E7-Shop-Reroller-windows-x64.zip
           skip-decompress: true
           path: dist
-      - name: Verify both platforms and publish
+      - name: Download Steam Deck AppImage
+        uses: actions/download-artifact@v8
+        with:
+          name: E7-Shop-Reroller-SteamDeck-x86_64.AppImage
+          skip-decompress: true
+          path: dist
+      - name: Download Steam Deck checksum
+        uses: actions/download-artifact@v8
+        with:
+          name: steamdeck.sha256
+          skip-decompress: true
+          path: dist
+      - name: Verify checksums and publish
         shell: bash
         run: |
           set -euo pipefail
           cd dist
           arch_package="e7-shop-reroller-${RELEASE_TAG#v}-1-x86_64.pkg.tar.zst"
           windows_zip="E7-Shop-Reroller-windows-x64.zip"
+          steamdeck_appimage="E7-Shop-Reroller-SteamDeck-x86_64.AppImage"
           [[ "$WINDOWS_SHA256" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  %s\n' "$WINDOWS_SHA256" "$windows_zip" > windows.sha256
-          sha256sum --check package.sha256 windows.sha256
+          sha256sum --check --strict package.sha256 windows.sha256 steamdeck.sha256
 
           gh api "repos/$GITHUB_REPOSITORY/contents/CHANGELOG.md?ref=$RELEASE_TAG" \
             --jq '.content' | base64 --decode > CHANGELOG.md
@@ -190,7 +210,8 @@ jobs:
             exit 1
           fi
 
-          assets=("$arch_package" package.sha256 "$windows_zip" windows.sha256)
+          assets=("$arch_package" package.sha256 "$windows_zip" windows.sha256
+            "$steamdeck_appimage" steamdeck.sha256)
           gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
             --title "E7 Shop Reroller $RELEASE_TAG" --notes-file release-notes.md \
             --verify-tag --draft

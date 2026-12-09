@@ -29,12 +29,14 @@ account at risk; review those terms before deciding whether to use the app.
 
 Supervise all live runs. GNOME Wayland and X11 are not supported.
 
-## Steam Deck AppImage preview
+## Steam Deck AppImage
 
-The preview targets **SteamOS Desktop Mode with KDE Plasma Wayland** and
+The AppImage targets **SteamOS Desktop Mode with KDE Plasma Wayland** and
 uses the same controls as the Arch package. Download
 `E7-Shop-Reroller-SteamDeck-x86_64.AppImage` and `steamdeck.sha256` from
-a successful [Steam Deck AppImage preview](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/steamdeck-preview.yml)
+the latest [GitHub release](https://github.com/TemperedTyrant/e7-shop-reroller/releases/latest).
+If the release has no AppImage, both files are available from a successful
+[Steam Deck AppImage preview](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/steamdeck-preview.yml)
 run. Launch Epic Seven through Steam in Desktop Mode and open the Secret
 Shop. From Konsole in the download folder, run
 
@@ -61,7 +63,6 @@ in Epic Seven. The AppImage targets at most 1120×630 game content on the
 1280×800 display. A run or window test opens **Activity log** automatically on
 compact screens. The text log is saved at
 `~/.local/state/e7-shop-reroller/run-history/activity.log` by default.
-The preview still needs physical Steam Deck verification.
 
 ## Install on Windows 11 x64
 

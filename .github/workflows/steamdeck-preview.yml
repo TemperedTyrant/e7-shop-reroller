@@ -3,6 +3,12 @@ name: Steam Deck AppImage preview
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Exact release tag to build'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -14,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           persist-credentials: false
       - name: Install Linux build dependencies
         run: |

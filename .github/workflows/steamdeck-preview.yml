@@ -1,0 +1,50 @@
+name: Steam Deck AppImage preview
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ pkg-config scdoc desktop-file-utils squashfs-tools xvfb \
+            python3-venv python3-tk python3-dbus python3-gi gir1.2-gstreamer-1.0 \
+            gstreamer1.0-plugins-base gstreamer1.0-pipewire
+      - name: Install Python dependencies and run regressions
+        run: |
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/e7-venv"
+          "$RUNNER_TEMP/e7-venv/bin/python" -m pip install -r requirements-linux.txt 'PyInstaller==6.22.3'
+          "$RUNNER_TEMP/e7-venv/bin/python" -B -m unittest discover -s tests -v
+      - name: Build AppImage
+        run: PYTHON="$RUNNER_TEMP/e7-venv/bin/python" bash appimage/build.sh dist
+      - name: Verify the AppImage and bundled capture dependencies
+        run: |
+          cd dist
+          sha256sum --check steamdeck.sha256
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          app=./E7-Shop-Reroller-SteamDeck-x86_64.AppImage
+          "$app" --backend-check
+          "$app" --ydotoold --help
+          XDG_STATE_HOME="$RUNNER_TEMP/e7-state" "$app" --toggle-pause
+          XDG_STATE_HOME="$RUNNER_TEMP/e7-state" xvfb-run -a -s '-screen 0 1280x800x24' "$app" --smoke-test
+      - uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: dist/E7-Shop-Reroller-SteamDeck-x86_64.AppImage
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: dist/steamdeck.sha256
+          if-no-files-found: error

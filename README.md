@@ -29,6 +29,40 @@ account at risk; review those terms before deciding whether to use the app.
 
 Supervise all live runs. GNOME Wayland and X11 are not supported.
 
+## Steam Deck AppImage preview
+
+The preview targets **SteamOS Desktop Mode with KDE Plasma Wayland** and
+uses the same controls as the Arch package. Download
+`E7-Shop-Reroller-SteamDeck-x86_64.AppImage` and `steamdeck.sha256` from
+a successful [Steam Deck AppImage preview](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/steamdeck-preview.yml)
+run. Launch Epic Seven through Steam in Desktop Mode and open the Secret
+Shop. From Konsole in the download folder, run
+
+```sh
+sha256sum --check steamdeck.sha256
+chmod +x E7-Shop-Reroller-SteamDeck-x86_64.AppImage
+./E7-Shop-Reroller-SteamDeck-x86_64.AppImage --backend-check
+./E7-Shop-Reroller-SteamDeck-x86_64.AppImage
+```
+
+The AppImage bundles the runtime, `kdotool`, and `ydotool`. It uses the host's
+KWin, Spectacle, and KDE screen-sharing portal. Run **Test Window Setup** and
+**Test scan (read-only)** first. Select the Epic Seven window if the portal
+opens a sharing picker. Live runs require a working `ydotoold` socket as on
+Arch Linux.
+
+The AppImage reuses a listening daemon. If none is listening and
+`/dev/uinput` is writable, it starts the bundled daemon and stops it when the
+app closes. The activity log includes daemon startup and input errors.
+If the file manager or Konsole reports a
+FUSE error, set `APPIMAGE_EXTRACT_AND_RUN=1` before the AppImage command.
+On the built-in display, set KDE display scale to 100% and use windowed mode
+in Epic Seven. The AppImage targets at most 1120×630 game content on the
+1280×800 display. A run or window test opens **Activity log** automatically on
+compact screens. The text log is saved at
+`~/.local/state/e7-shop-reroller/run-history/activity.log` by default.
+The preview still needs physical Steam Deck verification.
+
 ## Install on Windows 11 x64
 
 Look for `E7-Shop-Reroller-windows-x64.zip` in the

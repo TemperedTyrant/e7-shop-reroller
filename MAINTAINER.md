@@ -110,3 +110,18 @@ local archive and `SKIP` checksum. For a tagged source archive, use
 `arch/PKGBUILD.aur.template` from the current `main` branch after its checksum is verified against the final tag.
 Copy it to `PKGBUILD` when preparing an AUR submission and generate `.SRCINFO`
 with `makepkg --printsrcinfo > .SRCINFO`.
+
+## Build the Steam Deck AppImage preview
+
+Use the **Steam Deck AppImage preview** workflow for an x86-64 build. Its
+Ubuntu 22.04 job installs the system Python D-Bus and GObject bindings,
+GStreamer, PipeWire's GStreamer plug-in, and Tk. The job calls
+`PYTHON=/path/to/build/venv/bin/python bash appimage/build.sh dist`
+from a Python environment that can import the system bindings and has
+`requirements-linux.txt` and PyInstaller installed.
+
+CI verifies the AppImage checksum, capture plug-in loading, Pause/Resume
+entry point, and recognition under a 1280×800 virtual display. On a Deck,
+verify both capture modes, window placement, a small supervised refresh,
+and the Pause/Resume shortcut. Test the stock host permissions before
+guiding users through any input daemon setup.

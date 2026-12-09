@@ -126,3 +126,11 @@ entry point, and recognition under a 1280×800 virtual display. On a Deck,
 verify both capture modes, window placement, a small supervised refresh,
 and the Pause/Resume shortcut. Test the stock host permissions before
 guiding users through any input daemon setup.
+
+## Expected item counts
+
+Expected item counts use the published Level 13 per-slot rates (Covenant
+0.6602509%, Mystic 0.1700646%, Friendship 19.1772874%) and the **provisional**
+probability of at least one occurrence across six slots:
+shops × (1 - (1 - rate)^6). This assumes at most one offer per currency per
+shop and is not a confirmed game-generation rule or a guarantee.

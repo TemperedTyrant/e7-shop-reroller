@@ -21,6 +21,8 @@ VK_ESCAPE = 0x1B
 PMV2 = -4
 LEFT_DOWN = 0x0002
 LEFT_UP = 0x0004
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
+DWMWA_CLOAKED = 14
 
 
 class MonitorInfo(ct.Structure):
@@ -52,8 +54,8 @@ def use_physical_pixels():
 
 def _overlaps(rect, region):
     x, y, w, h = region
-    return (rect.left < x + w and x < rect.right and
-            rect.top < y + h and y < rect.bottom)
+    return (max(rect.left, x) < min(rect.right, x + w) and
+            max(rect.top, y) < min(rect.bottom, y + h))
 
 
 class Win32:
@@ -68,6 +70,7 @@ class Win32:
             ("IsWindowVisible", wt.BOOL, wt.HWND),
             ("IsIconic", wt.BOOL, wt.HWND),
             ("GetWindowTextW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int),
+            ("GetClassNameW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int),
             ("GetWindowThreadProcessId", wt.DWORD, wt.HWND, ct.POINTER(wt.DWORD)),
             ("GetClientRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT)),
             ("ClientToScreen", wt.BOOL, wt.HWND, ct.POINTER(wt.POINT)),
@@ -123,7 +126,8 @@ class Win32:
 
     def cloaked(self, hwnd):
         value = wt.DWORD()
-        if self.dwm.DwmGetWindowAttribute(hwnd, 14, ct.byref(value), ct.sizeof(value)) != 0:
+        if self.dwm.DwmGetWindowAttribute(
+                hwnd, DWMWA_CLOAKED, ct.byref(value), ct.sizeof(value)) != 0:
             return False
         return bool(value.value)
 
@@ -158,20 +162,36 @@ class Win32:
             self.user.ShowWindowAsync(hwnd, SW_RESTORE)
         self.user.SetForegroundWindow(hwnd)
 
-    def unobscured(self, hwnd, region):
+    def visible_bounds(self, hwnd):
+        rect = wt.RECT()
+        # DWM returns physical pixels and excludes the invisible resize frame.
+        if self.dwm.DwmGetWindowAttribute(
+                hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ct.byref(rect), ct.sizeof(rect)) == 0:
+            return rect
+        if self.user.GetWindowRect(hwnd, ct.byref(rect)):
+            return rect
+        return None
+
+    def overlapping_window(self, hwnd, region):
         # GW_HWNDPREV walks windows above the target in Z order.
         seen = {hwnd}
         while other := self.user.GetWindow(hwnd, 3):
             if other in seen:
-                return False
+                return "could not verify Windows window order"
             seen.add(other)
             hwnd = other
-            if (self.user.IsWindowVisible(other) and not self.user.IsIconic(other)
-                    and not self.cloaked(other)):
-                rect = wt.RECT()
-                if not self.user.GetWindowRect(other, ct.byref(rect)) or _overlaps(rect, region):
-                    return False
-        return True
+            if (not self.user.IsWindowVisible(other) or self.user.IsIconic(other)
+                    or self.cloaked(other)):
+                continue
+            rect = self.visible_bounds(other)
+            if rect is not None and not _overlaps(rect, region):
+                continue
+            name = ct.create_unicode_buffer(256)
+            self.user.GetClassNameW(other, name, len(name))
+            _, pid = self.identity(other)
+            bounds = (rect.left, rect.top, rect.right, rect.bottom) if rect is not None else "unavailable"
+            return f"class {name.value or 'unknown'}, PID {pid}, bounds {bounds}"
+        return None
 
     def capture(self, region):
         from PIL import ImageGrab
@@ -267,8 +287,9 @@ class WindowsBackend:
             raise RuntimeError("Epic Seven must be the foreground window")
         if self.api.client_region(self.hwnd) != region:
             raise RuntimeError("Epic Seven moved or changed size; recheck window setup")
-        if not self.api.unobscured(self.hwnd, region):
-            raise RuntimeError("Another window overlaps Epic Seven")
+        blocker = self.api.overlapping_window(self.hwnd, region)
+        if blocker is not None:
+            raise RuntimeError(f"Another window overlaps Epic Seven ({blocker})")
 
     def capture_frame(self, region):
         self._verify(region)

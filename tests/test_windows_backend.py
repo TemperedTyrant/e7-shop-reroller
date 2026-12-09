@@ -50,8 +50,8 @@ class FakeDesktop:
         if self.can_activate:
             self.active = True
 
-    def unobscured(self, hwnd, region):
-        return self.clear
+    def overlapping_window(self, hwnd, region):
+        return None if self.clear else "class TestOverlay, PID 321, bounds (-1000, 100, -800, 300)"
 
     def capture(self, region):
         _, _, width, height = region
@@ -168,7 +168,7 @@ class WindowsBackendTest(unittest.TestCase):
             ("active", False, "foreground"),
             ("region", (-1280, 25, 1280, 720), "changed size"),
             ("owner", (100, 201), "replaced"),
-            ("clear", False, "overlaps"),
+            ("clear", False, "overlaps.*TestOverlay.*321"),
             ("owns", False, "does not own"),
         ]:
             with self.subTest(key=key), patch.object(self.api, key, value):
@@ -187,6 +187,47 @@ class WindowsBackendTest(unittest.TestCase):
         self.assertEqual(self.api.events, [self.point, self.point])
         self.click()
         self.assertEqual(self.api.events[-3:], [self.point, (0x2,), (0x4,)])
+
+    def test_native_overlap_uses_visible_desktop_bounds(self):
+        api = windows_backend.Win32.__new__(windows_backend.Win32)
+        api.user = Mock()
+        api.dwm = Mock()
+        api.user.GetWindow.side_effect = lambda hwnd, _: 99 if hwnd == 42 else 0
+        api.user.IsWindowVisible.return_value = True
+        api.user.IsIconic.return_value = False
+        api.cloaked = Mock(return_value=False)
+        api.identity = Mock(return_value=(20, 321))
+        region = (-1024, 0, 1024, 576)
+
+        def frame(left, result=0):
+            def write_bounds(hwnd, attr, rect_ptr, size):
+                self.assertEqual(attr, windows_backend.DWMWA_EXTENDED_FRAME_BOUNDS)
+                rect = rect_ptr._obj
+                rect.left, rect.top, rect.right, rect.bottom = left, 20, 500, 200
+                return result
+            return write_bounds
+
+        # The visible frame abuts the game but its invisible resize border overlaps.
+        api.dwm.DwmGetWindowAttribute.side_effect = frame(0)
+        self.assertIsNone(api.overlapping_window(42, region))
+        api.user.GetWindowRect.assert_not_called()
+
+        api.dwm.DwmGetWindowAttribute.side_effect = frame(-2)
+        self.assertIn("PID 321", api.overlapping_window(42, region))
+
+        # With no DWM metadata, the safety check still uses the legacy rectangle.
+        api.dwm.DwmGetWindowAttribute.side_effect = frame(0, result=1)
+
+        def legacy(hwnd, rect_ptr):
+            rect_ptr._obj.left, rect_ptr._obj.top = -8, 20
+            rect_ptr._obj.right, rect_ptr._obj.bottom = 500, 200
+            return True
+
+        api.user.GetWindowRect.side_effect = legacy
+        self.assertIn("(-8, 20, 500, 200)", api.overlapping_window(42, region))
+        api.user.GetWindowRect.side_effect = None
+        api.user.GetWindowRect.return_value = False
+        self.assertIn("bounds unavailable", api.overlapping_window(42, region))
 
     def test_capture_rechecks_focus_after_grab(self):
         self.setup_game()

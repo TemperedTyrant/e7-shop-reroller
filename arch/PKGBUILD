@@ -1,7 +1,7 @@
 # Maintainer: E7 Shop Reroller contributors
 # Local-source package. Run ./arch/build-local.sh from the project first.
 pkgname=e7-shop-reroller
-pkgver=1.2.0
+pkgver=1.3.0
 pkgrel=1
 pkgdesc='E7 shop reroller for KDE Plasma Wayland'
 arch=('x86_64')

@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 — Unreleased
+## 1.3.0 — 2026-12-09
 
 - Added an x86-64 Steam Deck AppImage for SteamOS Desktop Mode with KDE Plasma
   Wayland, including read-only scans, live controls, and a compact activity log.

@@ -12,92 +12,68 @@ account at risk; review those terms before deciding whether to use the app.
 
 ## Platform compatibility
 
-- **Windows 11 x64:** Tested with the PC client in windowed mode at about
-  1300×730 client pixels. Live tests covered automatic window activation,
-  paid refreshes, and Covenant Bookmark and Friendship Point purchases.
-- **Arch Linux:** Tested with KDE Plasma Wayland and the PC edition of E7
-  through Steam/Proton, at 1280×720 and approximately 1008×567 game content.
-- **Packaged:** Prebuilt **x86-64 Arch Linux** package (`.pkg.tar.zst`).
-  The instructions below are for Arch Linux and Arch-based distributions.
-- **Other distributions:** KDE Wayland systems such as Fedora KDE, openSUSE,
-  or Kubuntu may be compatible, but have **not been tested or packaged**.
-  They require their own dependency setup; the Arch package cannot be
-  installed with `dnf`, `zypper`, or `apt`.
-- **Unverified display setups:** Steam Deck/SteamOS, fractional display
-  scaling, and 1080p game content. The game window needs room for at least
-  960×540 client pixels plus decorations.
+| Platform | Status |
+| --- | --- |
+| Windows 11 x64 | Tested with the native Epic Seven PC client in windowed mode. Live tests covered window activation, paid refreshes, and Covenant Bookmark and Friendship Point purchases. |
+| Arch Linux x86-64 | Tested on KDE Plasma Wayland with Epic Seven running through Steam/Proton. A prebuilt Arch package is available. |
+| Steam Deck | An AppImage targets KDE Plasma Wayland in SteamOS Desktop Mode. Live gameplay on the Deck still needs verification. |
+| Other Linux distributions | KDE Plasma Wayland may work with the required dependencies. Testing and distribution-specific packages are pending. |
 
-Supervise all live runs. GNOME Wayland and X11 are not supported.
+Use a windowed game client with at least **960×540** pixels of game content.
+Allow extra room for window borders and the title bar. Fractional scaling and
+1080p game content remain unverified. Linux support requires KDE Plasma Wayland.
+Supervise every live run.
 
-## Steam Deck AppImage
+## Install on Steam Deck
 
-The AppImage targets **SteamOS Desktop Mode with KDE Plasma Wayland** and
-uses the same controls as the Arch package. Download
-`E7-Shop-Reroller-SteamDeck-x86_64.AppImage` and `steamdeck.sha256` from
-the latest [GitHub release](https://github.com/TemperedTyrant/e7-shop-reroller/releases/latest).
-If the release has no AppImage, both files are available from a successful
-[Steam Deck AppImage preview](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/steamdeck-preview.yml)
-run. Launch Epic Seven through Steam in Desktop Mode and open the Secret
-Shop. From Konsole in the download folder, run
+1. In Desktop Mode, download `E7-Shop-Reroller-SteamDeck-x86_64.AppImage`
+   and `steamdeck.sha256` from the latest [GitHub release](https://github.com/TemperedTyrant/e7-shop-reroller/releases/latest).
+   If the release has no AppImage, use the artifacts from a successful [AppImage preview run](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/steamdeck-preview.yml).
+2. Open Konsole in the download folder and run
 
-```sh
-sha256sum --check steamdeck.sha256
-chmod +x E7-Shop-Reroller-SteamDeck-x86_64.AppImage
-./E7-Shop-Reroller-SteamDeck-x86_64.AppImage --backend-check
-./E7-Shop-Reroller-SteamDeck-x86_64.AppImage
-```
+   ```sh
+   sha256sum --check steamdeck.sha256 && chmod +x E7-Shop-Reroller-SteamDeck-x86_64.AppImage
+   ```
 
-The AppImage bundles the runtime, `kdotool`, and `ydotool`. It uses the host's
-KWin, Spectacle, and KDE screen-sharing portal. Run **Test Window Setup** and
-**Test scan (read-only)** first. Select the Epic Seven window if the portal
-opens a sharing picker. Live runs require a working `ydotoold` socket as on
-Arch Linux.
+3. Launch Epic Seven through Steam in windowed mode and open the Secret Shop.
+   Use **100% display scaling** on the Deck's built-in screen.
+4. Open the AppImage, run **Test Window Setup**, then run **Test scan (read-only)**.
+   If KDE asks what to share, select the Epic Seven window.
 
-The AppImage reuses a listening daemon. If none is listening and
-`/dev/uinput` is writable, it starts the bundled daemon and stops it when the
-app closes. The activity log includes daemon startup and input errors.
-If the file manager or Konsole reports a
-FUSE error, set `APPIMAGE_EXTRACT_AND_RUN=1` before the AppImage command.
-On the built-in display, set KDE display scale to 100% and use windowed mode
-in Epic Seven. The AppImage targets at most 1120×630 game content on the
-1280×800 display. A run or window test opens **Activity log** automatically on
-compact screens. The text log is saved at
-`~/.local/state/e7-shop-reroller/run-history/activity.log` by default.
+### Steam Deck troubleshooting
+
+- Run `./E7-Shop-Reroller-SteamDeck-x86_64.AppImage --backend-check` from
+  the download folder to check the KDE backend.
+- If FUSE prevents launch, run
+  `APPIMAGE_EXTRACT_AND_RUN=1 ./E7-Shop-Reroller-SteamDeck-x86_64.AppImage`.
+- Live runs need a working `ydotoold` socket. The AppImage reuses a listening
+  daemon or starts its bundled daemon if `/dev/uinput` is writable. Check
+  **Activity log** for startup or input errors. The default log path is
+  `~/.local/state/e7-shop-reroller/run-history/activity.log`.
 
 ## Install on Windows 11 x64
 
-Look for `E7-Shop-Reroller-windows-x64.zip` in the
-[GitHub release assets](https://github.com/TemperedTyrant/e7-shop-reroller/releases/latest).
-If the release has no Windows ZIP, a preview build is available from the
-[Windows preview workflow](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/windows-preview.yml).
-Open a successful run and download its ZIP from **Artifacts**. GitHub may
-require you to sign in for an Actions download.
+Download `E7-Shop-Reroller-windows-x64.zip` from the [GitHub release assets](https://github.com/TemperedTyrant/e7-shop-reroller/releases/latest)
+and extract the entire archive. Keep `E7-Shop-Reroller.exe` and its `_internal`
+folder together. Python is bundled. The executable is unsigned, so SmartScreen
+may show **Windows protected your PC**.
 
-**Unsigned executable.** Microsoft Defender SmartScreen may show a
-**Windows protected your PC** warning when you first launch the app.
+If the release has no Windows ZIP, open a successful [Windows preview run](https://github.com/TemperedTyrant/e7-shop-reroller/actions/workflows/windows-preview.yml)
+and download its ZIP under **Artifacts**. GitHub may require you to sign in.
 
-1. Extract the **entire** ZIP and run `E7-Shop-Reroller.exe` from the extracted
-   `E7-Shop-Reroller` folder. Keep the EXE and its `_internal` folder together.
-   The bundle includes the Python runtime.
-2. Open the Secret Shop at the top of the list. Use a 16:9 game window with at
-   least 960×540 client pixels, entirely on one monitor.
-3. Run **Window setup & calibration… → Test Window Setup**. The app restores
-   and activates Epic Seven. If Windows blocks activation, follow the log's
-   prompt to switch manually. Keep overlays closed.
-4. Run **Test scan (read-only)**. Check the log
-   and annotated screenshot for the expected offers. An empty list can be valid
-   if the selected items are absent from the top half.
-5. For a supervised live run, set a spending limit and use **Start run**.
-   The app activates Epic Seven at start and when you resume from a pause.
-   Hold **Esc** to stop.
+| Epic Seven client | Launch the reroller |
+| --- | --- |
+| Steam | Open `E7-Shop-Reroller.exe` normally. |
+| STOVE | Right-click `E7-Shop-Reroller.exe` and select **Run as administrator**. |
 
-Windows measures the game's current client area in physical pixels. It uses
-the existing window size and position. Covering, moving, minimizing, resizing, or
-switching away from the game prevents further automation until the applicable
-window checks pass.
+Keep the 16:9 game window fully visible on one monitor. If window setup reports
+an overlap, close any covering window or overlay, including the Discord
+overlay if enabled, then run the test again. If activation fails, follow the
+activity log's prompt to switch to Epic Seven manually. Hold **Esc** to stop
+a live run.
 
-For a released ZIP, you can verify its SHA-256 using the accompanying
-`windows.sha256` file. Run the following from the folder with both downloads:
+To verify a released ZIP, run the following in the folder containing the ZIP
+and `windows.sha256`.
 
 ```powershell
 $expected = ((Get-Content .\windows.sha256 -TotalCount 1) -split '\s+')[0]
@@ -105,13 +81,8 @@ $actual = (Get-FileHash .\E7-Shop-Reroller-windows-x64.zip -Algorithm SHA256).Ha
 if ($actual -ne $expected) { throw 'Windows ZIP checksum mismatch' }
 ```
 
-To upgrade, exit the app and extract the new ZIP into a fresh folder. Your
-settings and history are stored under `%LOCALAPPDATA%\e7-shop-reroller`.
-
-### Launch the reroller
-
-- **Steam:** Open `E7-Shop-Reroller.exe` normally.
-- **STOVE:** Right-click `E7-Shop-Reroller.exe` and choose **Run as administrator**.
+To upgrade, close the app and extract the new ZIP into a fresh folder.
+Settings and history are stored under `%LOCALAPPDATA%\e7-shop-reroller`.
 
 ## Install on Arch Linux
 
@@ -202,45 +173,29 @@ application.
 ## Usage
 
 1. Open the Secret Shop at the top of the list.
-2. Choose items and **one** limit: paid refreshes or Skystones spent.
-3. Use **Window setup & calibration… → Test Window Setup** to verify geometry
-   without buying or refreshing.
-4. Use **Test scan (read-only)** to check detection without mouse input.
-5. Select **Start run**, read the spending confirmation, and supervise the game.
+2. Choose which items to buy and set a limit in paid refreshes or Skystones.
+3. Run **Window setup & calibration… → Test Window Setup**, then
+   **Test scan (read-only)**. Check the activity log and annotated screenshot.
+   An empty scan is normal when the top half has none of your selected items.
+4. Select **Start run**, review the spending confirmation, and supervise the session.
 
-On KDE the app activates, sizes and positions the game window before running.
-A live session scans upper and lower items, buys selected rows, then refreshes
-for 3 Skystones.
-The final refreshed shop **is scanned**: 10 paid refreshes review 11 shops.
+The app checks both halves of each shop and scans the shop after the final
+paid refresh. A run with 10 paid refreshes scans 11 shops. If the app cannot
+confirm a purchase or refresh from the game screen, it pauses for inspection.
+Resolve the issue and select **Resume**, or choose **End session**.
 
-Purchase verification requires the row availability area to change and its
-Buy label to become disabled (the expected `1/1` → `0/1` transition). This is
-not digit OCR or independent inventory/Gold verification. Inconclusive actions
-pause for manual inspection. Use **Pause** at a safe checkpoint, **Resume**
-after resolving the problem, or **End session** to terminate.
+### Recognition and input
 
-### Recognition & Input
-
-Hover over a **?** next to a setting for help.
-
-| Setting | Meaning |
+| Setting | What it controls |
 | --- | --- |
-| Match threshold (`0.70`) | Minimum image-match confidence. Lower values risk false positives; higher values can miss items. |
-| Input delay (`0.35 s`) | Wait after each click. The accepted range is `0.20–10 s`. Windows live tests used `0.35 s`. |
-| Dialog-change score (`8.0`) | Required visual difference to recognize a Buy/Refresh dialog transition. |
-| Continuous capture (KDE) | Checked uses a PipeWire window stream (fast); unchecked takes individual Spectacle screenshots (slower). |
+| Match threshold (`0.70`) | How closely an item must match its reference image. Lower values can misidentify offers. Higher values can miss them. |
+| Input delay (`0.35 s`) | How long the app waits after each click. The range is `0.20–10 s`. Windows live tests used `0.35 s`. |
+| Dialog-change score (`8.0`) | How much the screen must change for the app to confirm a Buy or Refresh dialog transition. |
+| Continuous capture (KDE) | Uses a PipeWire stream when enabled and individual Spectacle screenshots when disabled. If KDE prompts you, share the Epic Seven window. |
 
-When KDE asks what to share, select the **game window**, not the monitor.
-The stream is checked against a Spectacle image before use.
-
-### Display compatibility
-
-On KDE, window setup targets 1280×720 content when it fits, otherwise uses a smaller
-16:9 rectangle on the monitor currently containing Epic Seven. Recognition
-templates scale with the measured content width. The game must fit at least
-960×540 plus window decorations. Small KWin positioning adjustments are
-accepted only after verified screenshot geometry; unsupported layouts stop
-before sending clicks. Fractional KDE scaling and Steam Deck remain unverified.
+On KDE, the app aims for a 1280×720 game area and uses a smaller 16:9 size
+when needed. On Windows, it uses the game window's current size and position.
+Run **Test Window Setup** after changing the display layout.
 
 ### KDE global shortcut
 
@@ -254,65 +209,35 @@ or overwrite any key combinations automatically.
 
 ## Data, history and exports
 
-Linux user data is stored in XDG directories:
+Open **Session history…** to view saved runs. **Export CSV/JSON** saves one
+summary per run, including actual and expected counts for all three currencies.
+Double-click a run to see its individual shops, detected offers, purchase
+outcomes, and timing. **Detailed CSV/JSON** exports those records for all runs.
+The details window can export an individual run.
 
-| Data | Default path |
+| Data | Linux default |
 | --- | --- |
 | Settings | `~/.config/e7-shop-reroller/settings.json` |
 | Session history | `~/.local/state/e7-shop-reroller/history.sqlite3` |
-| Diagnostic folders | `~/.local/state/e7-shop-reroller/run-history/` |
+| Diagnostics | `~/.local/state/e7-shop-reroller/run-history/` |
 
-The app honors XDG config/state overrides on Linux. On Windows, settings,
-SQLite history and diagnostic folders are stored in
-`%LOCALAPPDATA%\e7-shop-reroller`. Package upgrades preserve data.
-**Session history…** lists saved runs. The existing **Export CSV/JSON** buttons
-save one summary per run, including actual and expected counts for all three
-currencies.
+On Windows, all three are under `%LOCALAPPDATA%\e7-shop-reroller`. Linux honors
+XDG config and state overrides. Upgrades preserve existing data. Runs saved
+before v1.1 retain their summaries. **Clear history & data…** lets you delete
+session records, diagnostics, or preferences separately.
 
-**Session details (v1.1+):** Double-click a run (or select **View details**) to
-see its shop-by-shop results. New sessions store confirmed purchases, detected
-offers and their outcomes, scan durations, and refresh durations. **Detailed
-CSV/JSON** exports include shop information for all runs; the individual
-details window can export only the selected run. CSV has one row per detected
-offer and a placeholder row for empty shops; JSON nests shops and offers within
-their session.
-
-The SQLite upgrade preserves old summaries, but runs recorded before v1.1 have
-no shop-level data. Their previously saved expected counts are not recalculated.
-**Clear history & data…** lets you separately remove session records (including
-shop details), diagnostic folders, or preferences. Deletion needs confirmation
-and cannot run during an active session.
-
-Performance statistics show elapsed time, refreshes/minute, frame count and
-capture/recognition/cursor/scroll/waiting totals, with display units adapting
-automatically from seconds to minutes to hours. Raw export timings remain seconds.
-
-Expected item counts use the published Level 13 per-slot rates (Covenant
-0.6602509%, Mystic 0.1700646%, Friendship 19.1772874%) and the **provisional**
-probability of at least one occurrence across six slots:
-shops × (1 - (1 - rate)^6). This assumes at most one offer per currency per
-shop and is not a confirmed game-generation rule or a guarantee.
+Performance statistics show elapsed time and refreshes per minute. Exported
+timings are in seconds. The [maintainer guide](MAINTAINER.md#expected-item-counts)
+documents how expected item counts are calculated.
 
 ## Source and licensing
 
-The shared runtime uses Python, Tkinter, and OpenCV. The KDE backend uses
-PipeWire/GStreamer, Spectacle, KWin, and ydotool. The Windows backend uses
-Win32 and Pillow. The original recognition templates in `assets/` remain unchanged;
-transparent `assets/gui/` icons are display-only.
+E7 Shop Reroller is based on [Solunium's Epic Seven Secret Shop Refresh](https://github.com/Solunium/Epic-Seven-E7-Secret-Shop-Refresh)
+and uses its recognition templates. The desktop interface, window management,
+session history, and packaging were reworked for this project.
 
-This is a standalone application **based on**
-[Solunium/Epic-Seven-E7-Secret-Shop-Refresh](https://github.com/Solunium/Epic-Seven-E7-Secret-Shop-Refresh),
-not a GitHub fork of that repository. It retains the original project's recognition
-image templates and overall shop-rerolling concept; the KDE Wayland integration,
-window management, GUI, run controls, session statistics and packaging were
-substantially reworked for this project. Credit to the original contributors
-is retained, and their GPL obligations remain applicable to any reused code.
-
-The **application code** is distributed under the GNU General Public License
-version 3 (`GPL-3.0-only`); see [LICENSE](LICENSE). You may use, inspect, modify
-and redistribute covered code under its terms, including making modified
-source available when distributing derivatives. The license does not grant
-rights to third-party game artwork or endorse the use of automation.
+The application code is licensed under [GPL-3.0-only](LICENSE).
+Third-party game artwork remains subject to its own rights.
 
 ## Development and contributing
 

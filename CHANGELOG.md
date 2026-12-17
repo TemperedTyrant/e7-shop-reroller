@@ -4,6 +4,8 @@
 
 - Windows now checks for stable dialogs during the input delay, verifies list
   movement after faster drags, and reuses settled frames for shop scans.
+- Wait for the top rows after a refresh and rescan changing offers before
+  scrolling. Recognize the bottom view even when the item artwork changes.
 - New Windows settings default to a 0.20 second input delay. Existing saved
   delays are respected. Live scans avoid copying frames for unused annotations.
 

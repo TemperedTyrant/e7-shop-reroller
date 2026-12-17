@@ -311,6 +311,27 @@ class Runner:
         return cv2.cvtColor(column, cv2.COLOR_BGR2GRAY)
 
     @staticmethod
+    def shop_position(frame):
+        """Identify the top and bottom views from the alternating Buy/price bands."""
+        h, w = frame.shape[:2]
+        # Both views have the same row spacing, offset by half a row. Ignore
+        # text and allow dimmed buttons on already purchased offers.
+        def buy_band(center):
+            band = frame[round(h*(center-.018)):round(h*(center+.018)),
+                         round(w*.90):round(w*.96)]
+            blue, green, red = cv2.split(band)
+            mask = (cv2.subtract(green, red) >= 10) & (cv2.subtract(green, blue) >= 4)
+            return np.mean(mask) > .12
+
+        top = sum(buy_band(y) for y in (.229, .430, .631, .832))
+        bottom = sum(buy_band(y) for y in (.127, .329, .530, .731, .932))
+        if top >= 3 and bottom == 0:
+            return "top"
+        if bottom >= 4 and top == 0:
+            return "bottom"
+        return None
+
+    @staticmethod
     def scrolled_down(before, after):
         """Track a strip of item art and text upwards by at least one row."""
         h, w = before.shape[:2]
@@ -377,8 +398,12 @@ class Runner:
             stable = stable + 1 if motion < 2.5 else 0
             previous = current
             if stable >= 2 and time.monotonic() >= not_before:
-                if before_drag is not None and not self.scrolled_down(before_drag, frame):
-                    continue
+                if before_drag is not None:
+                    position = self.shop_position(frame)
+                    if position == "top":
+                        continue
+                    if position is None and not self.scrolled_down(before_drag, frame):
+                        continue
                 self.shop_still = True
                 return
         reason = f"{phase}: could not verify a settled item list within {timeout:.1f}s"
@@ -495,6 +520,17 @@ class Runner:
         return True
 
     def shop_half(self, name):
+        # A refresh animation can briefly reveal offers from the previous shop.
+        # Resolve conflicting scans before sending any input for this half.
+        for attempt in range(3):
+            if self.scan_shop_half(name):
+                return
+            if attempt < 2:
+                self.log(f"{name}: offers changed during verification; rescanning")
+                self.wait_for_shop_still(f"{name}-rescan")
+        raise RuntimeError(f"{name}: offers did not stabilize across repeated scans")
+
+    def scan_shop_half(self, name):
         x, y, w, h = self.s["region"]
         self.check()
         # Consume only a freshly settled frame. Every recheck captures again.
@@ -506,7 +542,7 @@ class Runner:
         self.log(f"{name} pass 0: {json.dumps(candidates)}")
         if not candidates:
             if self.stream is None and not self.backend.require_settle:
-                return
+                return True
             # One cheap delayed retry protects against a fleeting animation
             # frame, especially immediately after refresh/scroll transitions.
             self.pause(recheck_delay)
@@ -515,7 +551,7 @@ class Runner:
                           if .40*w < hit["x"] < .54*w and .05*h < hit["y"] < .90*h]
             self.log(f"{name} empty recheck: {json.dumps(candidates)}")
             if not candidates:
-                return
+                return True
 
         # Confirm the whole set in a single second screenshot. Keep the
         # visible row coordinates, then visit the Buy buttons one by one.
@@ -527,12 +563,19 @@ class Runner:
                           and abs(v["desktop_y"] - hit["desktop_y"]) <= 15
                           and .40*w < v["x"] < .54*w), None)
             if match is None:
+                if self.backend.require_settle:
+                    return False
                 self.shop_events.append({"phase": name, "item": hit["item"],
                                          "confidence": hit["confidence"],
                                          "outcome": "unverified_detection"})
                 self.log(f"{name}: {hit['item']} not stable on batch recheck; skipping unverified row")
                 continue
             targets.append(match)
+        if self.backend.require_settle:
+            visible = [v for v in verified["hits"]
+                       if .40*w < v["x"] < .54*w and .05*h < v["y"] < .90*h]
+            if len(visible) != len(targets):
+                return False
         self.log(f"{name}: {len(targets)} verified item(s) queued")
 
         for index, hit in enumerate(targets):
@@ -562,6 +605,7 @@ class Runner:
             if purchased and index + 1 < len(targets):
                 # The sold counter can update before the client accepts another click.
                 self.pause(.35)
+        return True
 
     def scroll(self, downward):
         x, y, w, h = self.s["region"]
@@ -612,6 +656,7 @@ class Runner:
             def accept_frame(frame):
                 # Dismissing the dialog can reveal the old list during network lag.
                 return (self.shop_overlay_closed(before, frame)
+                        and self.shop_position(frame) == "top"
                         and cv2.mean(cv2.absdiff(old_column, self.icon_column(frame)))[0] >= 2.5)
         self.wait_for_change(after, "after-refresh", timeout=3.0, accept_frame=accept_frame)
         self.counts["refreshes"] += 1

@@ -30,6 +30,13 @@ from session_history import (load_settings, save_settings, record_session, total
 class Cancelled(Exception):
     pass
 
+class TransitionTimeout(RuntimeError):
+    def __init__(self, label, timeout, strongest):
+        super().__init__(f"Expected {label} change not verified within "
+                         f"{timeout:.1f}s (best score={strongest:.1f})")
+        self.strongest = strongest
+
+
 ROOT = Path(__file__).resolve().parent
 
 
@@ -310,8 +317,7 @@ class Runner:
             else:
                 previous, stable = None, 0
             if time.monotonic() >= deadline:
-                raise RuntimeError(f"Expected {label} change not verified within "
-                                   f"{timeout:.1f}s (best score={strongest:.1f})")
+                raise TransitionTimeout(label, timeout, strongest)
             self.pause(.12 if self.backend.require_settle else .06)
 
     def wait_for_shop_still(self, phase, timeout=1.5, minimum_wait=0.0):
@@ -365,6 +371,32 @@ class Runner:
             return "sold", brightness
         return "uncertain", brightness
 
+    def recheck_missed_buy(self, before, hit, target, phase):
+        """Retry only an unopened Buy dialog on the same visible, available row."""
+        _, _, w, h = self.s["region"]
+        icons = (slice(round(h*.10), round(h*.91)), slice(round(w*.39), round(w*.56)))
+        counter = self.counter_region(before, target)
+        previous = None
+        for sample in range(2):
+            self.pause(.20)
+            result = self.screen(f"{phase}-buy-recheck-{sample}")
+            frame = result["frame"]
+            same_row = any(candidate["item"] == hit["item"]
+                           and abs(candidate["x"] - hit["x"]) <= 5
+                           and abs(candidate["y"] - hit["y"]) <= 5
+                           for candidate in result["hits"])
+            if (not same_row or not self.shop_overlay_closed(before, frame)
+                    or self.buy_button_state(frame, target)[0] != "available"
+                    or self.changed(before, frame) >= min(6.0, self.s["min_change"])
+                    or np.mean(cv2.absdiff(before[icons], frame[icons])) >= 6.0
+                    or np.mean(cv2.absdiff(counter, self.counter_region(frame, target))) >= 4.0
+                    or (previous is not None and self.changed(previous, frame) >= 2.5)):
+                return None
+            previous = frame
+        if self.pause_requested.is_set() or (self.folder / "PAUSE").exists():
+            return None
+        return previous
+
     def purchase(self, hit, phase, before):
         self.check()
         x, y, w, h = self.s["region"]
@@ -392,16 +424,21 @@ class Runner:
             raise RuntimeError(f"Unable to verify Buy button availability for {item}")
         event["outcome"] = "purchase_pending"
         self.save_frame(f"before-buy-{phase}-{item}", before)
+        label = f"dialog-{phase}-{item}"
         self.click(target)
         try:
-            after = self.wait_for_change(before, f"dialog-{phase}-{item}")
-        except RuntimeError:
-            state, brightness = self.buy_button_state(self.latest_frame, target)
-            if state == "sold":
-                event["outcome"] = "already_sold"
-                self.log(f"{item}: no dialog and disabled Buy button detected (brightness={brightness:.0f}); skipping")
-                return False
-            raise
+            self.wait_for_change(before, label)
+        except TransitionTimeout as error:
+            # A transient or partially opened dialog makes a second click unsafe.
+            if error.strongest >= min(6.0, self.s["min_change"]):
+                raise
+            fresh = self.recheck_missed_buy(before, hit, target, phase)
+            if fresh is None:
+                raise
+            self.log(f"{item}: Buy dialog did not open; same row verified, retrying Buy once")
+            before = fresh
+            self.click(target)
+            self.wait_for_change(before, label)
         # Candidate confirmation coordinates from the upstream program.
         # These are experimental on Steam/Proton; run live only while supervised.
         self.click((x + round(w*.55), y + round(h*.70)))
@@ -482,7 +519,10 @@ class Runner:
                                              "confidence": hit["confidence"],
                                              "outcome": "row_not_visible_before_purchase"})
                     raise RuntimeError(f"{hit['item']} row not visible before queued purchase; stopped safely")
-            self.purchase(hit, name, before=before)
+            purchased = self.purchase(hit, name, before=before)
+            if purchased and index + 1 < len(targets):
+                # The sold counter can update before the client accepts another click.
+                self.pause(.35)
 
     def scroll(self, downward):
         x, y, w, h = self.s["region"]

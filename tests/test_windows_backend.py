@@ -355,6 +355,85 @@ class WindowsBackendTest(unittest.TestCase):
             self.assertEqual(runner.raw.call_count, 8)
             self.assertTrue(runner.shop_still)
 
+    def test_missed_second_buy_recovers_once_without_replaying_first_purchase(self):
+        from secret_shop_gui import Runner
+
+        shop = self.api.capture(self.api.region)
+        shop[260:380, 530:660] = shop[100:220, 530:660]
+        shop[100:220, 530:660] = 0
+        friend = prepared_template("fb.png", 1.5)
+        height, width = friend.shape[:2]
+        shop[100:100+height, 540:540+width] = friend
+        shop[:, 1160:1240] = 255
+        settings = {"region": self.api.region, "items": {"covenant", "friendship"},
+                    "live": True, "threshold": .9, "scales": (1.5,), "delay": .35,
+                    "detailed": False, "min_change": 8}
+        clicks = []
+        first, second, confirm = (-128, 181), (-128, 341), (-576, 524)
+        clock = [0.0]
+
+        def capture(region):
+            if len(clicks) in (1, 4):
+                return np.full_like(shop, 45)
+            return shop.copy()
+
+        def click(point, check):
+            clicks.append(point)
+            if len(clicks) in (2, 5):
+                row = 161 if len(clicks) == 2 else 321
+                shop[row-20:row+20, 1080:1240] = 120
+
+        with TemporaryDirectory() as directory, patch(
+                "secret_shop_gui.run_history_dir", return_value=Path(directory)), patch(
+                "secret_shop_gui.time.monotonic", side_effect=lambda: clock[0]), patch.object(
+                self.backend, "capture_frame", side_effect=capture), patch.object(
+                self.backend, "click", side_effect=click):
+            runner = Runner(settings, lambda _: None, threading.Event(), lambda _: None,
+                            backend=self.backend)
+            def advance(seconds):
+                clock[0] += seconds
+            runner.pause = advance
+            runner.intervene = Mock(side_effect=AssertionError("Unexpected manual pause"))
+            runner.shop_half("top")
+
+        self.assertEqual(clicks, [first, confirm, second, second, confirm])
+        self.assertEqual(runner.counts, {"friendship": 1, "covenant": 1, "mystic": 0, "refreshes": 0})
+        self.assertEqual([e["outcome"] for e in runner.shop_events], ["purchased", "purchased"])
+
+    def test_missed_buy_refuses_unsafe_or_repeated_retries(self):
+        from secret_shop_gui import Runner, TransitionTimeout
+
+        frame = self.api.capture(self.api.region)
+        frame[:, 1160:1240] = 255
+        hit = {"item": "covenant", "x": 540, "y": 100, "desktop_y": 120, "confidence": .95}
+        settings = {"region": self.api.region, "live": True, "min_change": 8, "detailed": False}
+        good = {"frame": frame, "hits": [hit]}
+        sold = frame.copy()
+        sold[:, 1160:1240] = 120
+        for case in ("sold", "moved", "dialog", "pause", "capture", "twice"):
+            with self.subTest(case=case), TemporaryDirectory() as directory, patch(
+                    "secret_shop_gui.run_history_dir", return_value=Path(directory)):
+                runner = Runner(settings, lambda _: None, threading.Event(), lambda _: None,
+                                backend=self.backend)
+                runner.pause = Mock()
+                runner.click = Mock()
+                runner.wait_for_change = Mock(side_effect=TransitionTimeout(
+                    "dialog-top-covenant", 2.5, 12 if case == "dialog" else 4))
+                last = good
+                if case == "sold":
+                    last = {"frame": sold, "hits": [hit]}
+                if case == "moved":
+                    last = {"frame": frame, "hits": [dict(hit, y=260)]}
+                if case == "pause":
+                    runner.pause_requested.set()
+                if case == "capture":
+                    last = RuntimeError("focus lost")
+                runner.screen = Mock(side_effect=[good, last])
+                with self.assertRaises(RuntimeError):
+                    runner.purchase(hit, "top", frame)
+                self.assertEqual(runner.click.call_count, 2 if case == "twice" else 1)
+                self.assertEqual(sum(runner.counts.values()), 0)
+
     def test_refresh_reuses_settle_check_until_game_input(self):
         from secret_shop_gui import Runner
 

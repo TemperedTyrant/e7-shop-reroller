@@ -1,7 +1,8 @@
 """Windows 11 client measurement, foreground capture, and guarded mouse input."""
 import ctypes as ct
 from ctypes import wintypes as wt
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+import struct
 import time
 
 import cv2
@@ -213,6 +214,57 @@ class Win32:
             return f"class {name.value or 'unknown'}, PID {pid}, bounds {bounds}"
         return None
 
+    @contextmanager
+    def region_capture(self, region):
+        """Reuse one top-down DIB on the run thread, even on negative-origin monitors."""
+        x, y, width, height = region
+        gdi = ct.WinDLL("gdi32", use_last_error=True)
+        handle, integer = wt.HANDLE, ct.c_int
+        self._bind(self.user, "GetDC", handle, wt.HWND)
+        self._bind(self.user, "ReleaseDC", integer, wt.HWND, handle)
+        self._bind(gdi, "CreateCompatibleDC", handle, handle)
+        self._bind(gdi, "DeleteDC", wt.BOOL, handle)
+        self._bind(gdi, "CreateDIBSection", handle, handle, ct.c_void_p, wt.UINT,
+                   ct.POINTER(ct.c_void_p), handle, wt.DWORD)
+        self._bind(gdi, "SelectObject", handle, handle, handle)
+        self._bind(gdi, "DeleteObject", wt.BOOL, handle)
+        self._bind(gdi, "BitBlt", wt.BOOL, handle, integer, integer, integer, integer,
+                   handle, integer, integer, wt.DWORD)
+        self._bind(gdi, "GdiFlush", wt.BOOL)
+        with ExitStack() as resources:
+            screen = self.user.GetDC(None)
+            if not screen:
+                raise _windows_error("GetDC")
+            resources.callback(self.user.ReleaseDC, None, screen)
+            memory = gdi.CreateCompatibleDC(screen)
+            if not memory:
+                raise _windows_error("CreateCompatibleDC")
+            resources.callback(gdi.DeleteDC, memory)
+            # BITMAPINFOHEADER: negative height gives scan lines in display order.
+            header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+            bits = ct.c_void_p()
+            bitmap = gdi.CreateDIBSection(screen, header, 0, ct.byref(bits), None, 0)
+            if not bitmap:
+                raise _windows_error("CreateDIBSection")
+            resources.callback(gdi.DeleteObject, bitmap)
+            original = gdi.SelectObject(memory, bitmap)
+            if not original:
+                raise _windows_error("SelectObject")
+            resources.callback(gdi.SelectObject, memory, original)
+            buffer = (ct.c_ubyte * (width * height * 4)).from_address(bits.value)
+            pixels = np.ctypeslib.as_array(buffer).reshape(height, width, 4)
+
+            def grab():
+                # SRCCOPY | CAPTUREBLT includes layered windows like ImageGrab.
+                if not gdi.BitBlt(memory, 0, 0, width, height, screen, x, y, 0x40CC0020):
+                    raise _windows_error("BitBlt")
+                if not gdi.GdiFlush():
+                    raise _windows_error("GdiFlush")
+                # Each comparison needs its own snapshot after the next BitBlt.
+                return cv2.cvtColor(pixels, cv2.COLOR_BGRA2BGR)
+
+            yield grab
+
     def capture(self, region):
         from PIL import ImageGrab
         x, y, w, h = region
@@ -257,6 +309,23 @@ class WindowsBackend:
         self.hwnd = None
         self.identity = None
         self.region = None
+        self._capture_stack = None
+        self._grab = None
+
+    @contextmanager
+    def _capture_session(self):
+        with ExitStack() as stack:
+            self._capture_stack = stack
+            try:
+                yield
+            finally:
+                self._grab = None
+                self._capture_stack = None
+
+    def _fallback(self, error):
+        self._grab = None
+        self._capture_stack.close()
+        self._log(f"Using standard Windows capture for this run ({error})")
 
     def setup_window(self, region, stop_check, log):
         stop_check()
@@ -271,6 +340,12 @@ class WindowsBackend:
         if width < 960 or height < 540 or abs(width * 9 / (height * 16) - 1) > .02:
             raise RuntimeError("Use a 16:9 Epic Seven window of at least 960×540")
         stop_check()
+        if self._capture_stack is not None and self.region is None and hasattr(self.api, "region_capture"):
+            self._log = log
+            try:
+                self._grab = self._capture_stack.enter_context(self.api.region_capture(measured))
+            except (AttributeError, OSError, RuntimeError) as error:
+                self._fallback(error)
         self.capture_frame(measured)
         self.region = measured
         log(f"Verified Epic Seven client pixels {measured}")
@@ -315,12 +390,24 @@ class WindowsBackend:
             raise RuntimeError(f"Another window overlaps Epic Seven ({blocker})")
 
     def capture_frame(self, region):
-        self._verify(region)
-        frame = self.api.capture(region)
-        self._verify(region)
-        if frame.shape != (region[3], region[2], 3) or float(cv2.meanStdDev(frame)[1].mean()) < 8:
-            raise RuntimeError("Epic Seven capture is blank or has unexpected dimensions")
-        return frame
+        if self.region is not None and self.region != region:
+            raise RuntimeError("Epic Seven moved or changed size; recheck window setup")
+        while True:
+            self._verify(region)
+            try:
+                frame = self._grab() if self._grab is not None else self.api.capture(region)
+            except (OSError, RuntimeError) as error:
+                if self._grab is None:
+                    raise
+                self._fallback(error)
+                continue
+            self._verify(region)
+            if frame.shape == (region[3], region[2], 3) and float(cv2.meanStdDev(frame)[1].mean()) >= 8:
+                return frame
+            reason = "Epic Seven capture is blank or has unexpected dimensions"
+            if self._grab is None:
+                raise RuntimeError(reason)
+            self._fallback(reason)
 
     def stop_pressed(self):
         return self.api.key_down(VK_ESCAPE)
@@ -400,7 +487,8 @@ class WindowsBackend:
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as err:
                 raise RuntimeError("Could not lock the run state; another session may be active") from err
-            yield
+            with self._capture_session():
+                yield
 
     def acquire_run(self):
         return self._run_lock()

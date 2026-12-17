@@ -138,6 +138,55 @@ class WindowsBackendTest(unittest.TestCase):
             self.assertTrue((runner.folder / "cycle-0001-top-pass-0.png").is_file())
             self.assertEqual(self.api.events, [])
 
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows GDI")
+    def test_native_capture_returns_independent_bgr_frames(self):
+        with windows_backend.Win32().region_capture((0, 0, 64, 48)) as grab:
+            first = grab()
+            second = grab()
+        self.assertEqual(first.shape, (48, 64, 3))
+        self.assertEqual(first.dtype, np.uint8)
+        self.assertFalse(np.shares_memory(first, second))
+
+    def test_capture_session_reuses_buffer_and_falls_back_on_blank(self):
+        frame = self.api.capture(self.api.region)
+        grab = Mock(side_effect=[frame, frame, np.zeros_like(frame)])
+        self.api.region_capture = Mock(return_value=nullcontext(grab))
+        with patch.object(self.api, "capture", wraps=self.api.capture) as fallback:
+            with self.backend._capture_session():
+                region = self.setup_game()
+                self.setup_game()
+                self.api.region_capture.assert_called_once_with(region)
+                fallback.assert_not_called()
+                np.testing.assert_array_equal(self.backend.capture_frame(region), frame)
+                self.backend.capture_frame(region)
+                self.assertEqual(fallback.call_count, 2)
+                self.assertEqual(grab.call_count, 3)
+        self.assertIsNone(self.backend._grab)
+
+    def test_capture_failure_uses_guarded_fallback(self):
+        self.api.region_capture = Mock(return_value=nullcontext(Mock(side_effect=RuntimeError("BitBlt"))))
+        with self.backend._capture_session(), patch.object(
+                self.api, "capture", wraps=self.api.capture) as fallback:
+            self.setup_game()
+            fallback.assert_called_once_with(self.api.region)
+            self.api.blank = True
+            with self.assertRaisesRegex(RuntimeError, "blank"):
+                self.backend.capture_frame(self.api.region)
+
+    def test_focus_loss_during_native_capture_never_uses_fallback(self):
+        frame = self.api.capture(self.api.region)
+
+        def grab():
+            self.api.active = False
+            return frame
+
+        self.api.region_capture = Mock(return_value=nullcontext(grab))
+        with self.backend._capture_session(), patch.object(self.api, "capture") as fallback:
+            with self.assertRaisesRegex(RuntimeError, "foreground"):
+                self.setup_game()
+            fallback.assert_not_called()
+        self.assertIsNone(self.backend._grab)
+
     def test_focus_denied_stops_before_capture_or_input(self):
         self.api.active = False
         self.api.can_activate = False
@@ -403,7 +452,12 @@ class WindowsBackendTest(unittest.TestCase):
                             backend=self.backend)
             runner.pause = advance
             runner.shop_still = True
+            runner.shop_details.append({})
+            runner.icon_column = Mock(wraps=runner.icon_column)
             runner.refresh()
+            self.assertEqual(runner.icon_column.call_count, 4)  # Original and three top frames.
+            timings = runner.shop_details[-1]["refresh_timing_ms"]
+            self.assertEqual(timings, {"prepare": 0, "open_dialog": 200, "confirm_to_shop": 470})
             self.assertTrue(runner.shop_still)
             self.assertEqual(capture.call_count, 10)
             self.assertEqual(runner.counts["refreshes"], 1)
@@ -579,7 +633,8 @@ class WindowsBackendTest(unittest.TestCase):
             runner.shop_still = True
             runner.pause = Mock()
             runner.raw = Mock(return_value=frame)
-            runner.wait_for_shop_still = Mock()
+            settled = frame.copy()
+            runner.wait_for_shop_still = Mock(return_value=settled)
             runner.wait_for_change = Mock(return_value=frame)
             with patch.object(self.backend, "click"):
                 runner.refresh()
@@ -588,7 +643,9 @@ class WindowsBackendTest(unittest.TestCase):
                 runner.refresh()
 
         runner.wait_for_shop_still.assert_called_once_with("before-refresh")
-        self.assertEqual(runner.raw.call_count, 2)
+        runner.raw.assert_called_once_with("before-refresh")
+        self.assertIs(runner.wait_for_change.call_args_list[0].args[0], frame)
+        self.assertIs(runner.wait_for_change.call_args_list[2].args[0], settled)
         self.assertEqual(runner.counts["refreshes"], 2)
 
     def test_refresh_waits_for_stable_dialog_and_reopened_shop(self):
@@ -608,7 +665,7 @@ class WindowsBackendTest(unittest.TestCase):
                             lambda _: None, threading.Event(), lambda _: None,
                             backend=self.backend)
             runner.save_frame = Mock()
-            runner.wait_for_shop_still = Mock()
+            runner.wait_for_shop_still = Mock(return_value=None)
             runner.pause = Mock()
             runner.latest_frame = dialog  # A stale frame must not become the baseline.
             runner.raw = Mock(side_effect=[

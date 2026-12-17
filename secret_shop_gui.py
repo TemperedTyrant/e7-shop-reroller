@@ -346,10 +346,12 @@ class Runner:
         _, score, _, location = cv2.minMaxLoc(scores)
         return score >= .75 and top - (search_top + location[1]) >= round(h*.20)
 
-    def wait_for_change(self, before, label, timeout=2.5, accept_frame=None):
+    def wait_for_change(self, before, label, timeout=2.5, previous_shop=None):
         """Wait for visual evidence of the transition before sending the next input."""
         deadline = max(time.monotonic(), self.input_ready_at) + timeout
         reopening = self.backend.require_settle and label == "after-refresh"
+        old_column = self.icon_column(previous_shop) if reopening else None
+        previous_column = None
         strongest = 0.0
         previous = None
         stable = 0
@@ -359,11 +361,19 @@ class Runner:
             after = self.raw(label)
             score = self.changed(before, after)
             strongest = max(strongest, score)
-            if score >= self.s["min_change"] and (accept_frame is None or accept_frame(after)):
+            accepted = score >= self.s["min_change"]
+            column = None
+            if accepted and reopening:
+                # A dismissed dialog can reveal the old list during network lag.
+                accepted = self.shop_overlay_closed(previous_shop, after) and self.shop_position(after) == "top"
+                if accepted:
+                    column = self.icon_column(after)
+                    accepted = cv2.mean(cv2.absdiff(old_column, column))[0] >= 2.5
+            if accepted:
                 still = previous is not None and self.changed(previous, after) < 2.5
                 if still and reopening:
-                    motion = cv2.absdiff(self.icon_column(previous), self.icon_column(after))
-                    still = cv2.mean(motion)[0] < 2.5
+                    still = cv2.mean(cv2.absdiff(previous_column, column))[0] < 2.5
+                previous_column = column
                 stable = stable + 1 if still else 1
                 previous = after
                 if stable >= required and time.monotonic() >= self.input_ready_at:
@@ -374,8 +384,8 @@ class Runner:
                 previous, stable = None, 0
             if time.monotonic() >= deadline:
                 raise TransitionTimeout(label, timeout, strongest)
-            # Poll less often while waiting on a slow transition.
-            self.pause(.09 if self.backend.require_settle and stable == 0 else .06)
+            # Keep quick dialog checks responsive. Back off during shop loading.
+            self.pause(.09 if reopening and stable == 0 else .06)
 
     def wait_for_shop_still(self, phase, timeout=1.5, minimum_wait=0.0, before_drag=None):
         """Let item rows settle after refresh/drag before trusting matching.
@@ -405,7 +415,7 @@ class Runner:
                     if position is None and not self.scrolled_down(before_drag, frame):
                         continue
                 self.shop_still = True
-                return
+                return frame
         reason = f"{phase}: could not verify a settled item list within {timeout:.1f}s"
         if self.backend.require_settle:
             raise RuntimeError(reason)
@@ -636,29 +646,27 @@ class Runner:
             return
         if not can_refresh(self.counts["refreshes"], self.s["limit_mode"], self.s["limit_value"]):
             raise Cancelled("Skystone limit reached before refreshing")
+        started = time.monotonic()
         before = self.latest_frame
         if self.backend.require_settle:
-            if not self.shop_still:
-                self.wait_for_shop_still("before-refresh")
+            # Only a settle check performed here can supply the fresh baseline.
+            before = None if self.shop_still else self.wait_for_shop_still("before-refresh")
+        if before is None:
             before = self.raw("before-refresh")
-        elif before is None:
-            before = self.raw("before-refresh")
-        self.save_frame("before-refresh", before)
+        else:
+            self.save_frame("before-refresh", before)
+        opening = time.monotonic()
         self.click((x + round(w*.20), y + round(h*.90)))
         after = self.wait_for_change(before, "refresh-dialog")
+        confirming = time.monotonic()
         self.click((x + round(w*.58), y + round(h*.65)))
-        # Compare the shop behind the dialog with the pre-refresh shop. On
-        # Windows a fast screenshot can see the dismiss animation first.
-        accept_frame = None
-        if self.backend.require_settle:
-            old_column = self.icon_column(before)
-
-            def accept_frame(frame):
-                # Dismissing the dialog can reveal the old list during network lag.
-                return (self.shop_overlay_closed(before, frame)
-                        and self.shop_position(frame) == "top"
-                        and cv2.mean(cv2.absdiff(old_column, self.icon_column(frame)))[0] >= 2.5)
-        self.wait_for_change(after, "after-refresh", timeout=3.0, accept_frame=accept_frame)
+        self.wait_for_change(after, "after-refresh", timeout=3.0, previous_shop=before)
+        if self.shop_details:
+            self.shop_details[-1]["refresh_timing_ms"] = {
+                "prepare": round((opening - started) * 1000),
+                "open_dialog": round((confirming - opening) * 1000),
+                "confirm_to_shop": round((time.monotonic() - confirming) * 1000),
+            }
         self.counts["refreshes"] += 1
         self.publish_stats()
 

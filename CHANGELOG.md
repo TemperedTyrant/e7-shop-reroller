@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.1 — Unreleased
+## 1.3.1 — 2026-12-17
 
 - Added a short delay between consecutive purchases in the same shop view.
 - If a Buy dialog fails to open, the reroller can retry the opening click once

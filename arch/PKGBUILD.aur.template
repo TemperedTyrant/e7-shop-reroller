@@ -1,7 +1,7 @@
 # AUR release template for the verified v1.0.0 source tag.
 # Maintainer: E7 Shop Reroller contributors
 pkgname=e7-shop-reroller
-pkgver=1.3.0
+pkgver=1.3.1
 pkgrel=1
 pkgdesc='E7 shop reroller for KDE Plasma Wayland'
 arch=('x86_64')
@@ -15,7 +15,7 @@ depends=(
   'xdg-desktop-portal-kde'
 )
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('5d627df5f2c2e5baefd3301305c954531f2dc312acea5ccf0151893ab6fa0db6')
+sha256sums=('REPLACE_WITH_VERIFIED_SHA256')
 
 check() {
   cd "${srcdir}/${pkgname}-${pkgver}"

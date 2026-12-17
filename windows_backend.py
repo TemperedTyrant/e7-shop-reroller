@@ -13,9 +13,10 @@ from session_history import state_dir
 WINDOW_TITLE = "epic seven"
 HANDOFF_SECONDS = 10
 SW_RESTORE = 9
-POINTER_SETTLE = .06
-BUTTON_HOLD = .09
-DRAG_STEP_DELAY = .035
+# Keep down/up on separate game frames and preserve all verified drag points.
+POINTER_SETTLE = .035
+BUTTON_HOLD = .065
+DRAG_STEP_DELAY = .020
 VK_LBUTTON = 0x01
 VK_ESCAPE = 0x1B
 PMV2 = -4

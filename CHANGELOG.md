@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 — Unreleased
+
+- Windows now checks for stable dialogs during the input delay, verifies list
+  movement after faster drags, and reuses settled frames for shop scans.
+- New Windows settings default to a 0.20 second input delay. Existing saved
+  delays are respected. Live scans avoid copying frames for unused annotations.
+
 ## 1.3.1 — 2026-12-17
 
 - Added a short delay between consecutive purchases in the same shop view.

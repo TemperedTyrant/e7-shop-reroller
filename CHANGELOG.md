@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1 — Unreleased
+
+- Added a short delay between consecutive purchases in the same shop view.
+- If a Buy dialog fails to open, the reroller can retry the opening click once
+  after two fresh scans verify the same available offer. It pauses for manual
+  review if the screen is ambiguous or the retry fails.
+
 ## 1.3.0 — 2026-12-09
 
 - Added an x86-64 Steam Deck AppImage for SteamOS Desktop Mode with KDE Plasma

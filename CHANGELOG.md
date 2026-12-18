@@ -2,6 +2,9 @@
 
 ## 1.4.0 — Unreleased
 
+- Windows retries a missed Refresh click once after verifying the same bottom
+  rows twice. Paid confirmation clicks are never retried.
+
 - Windows captures the measured game area in a reusable buffer and switches
   back to standard capture if needed. Refresh checks reuse the last frame
   from a fresh settle check after purchases. Run summaries now break down

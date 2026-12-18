@@ -514,6 +514,41 @@ class WindowsBackendTest(unittest.TestCase):
             self.assertEqual(self.api.events, [])
             self.assertEqual(runner.shop_events, [])
 
+    def test_missed_refresh_retries_only_the_opener_on_unchanged_bottom(self):
+        from secret_shop_gui import Runner, TransitionTimeout
+
+        bottom = self.api.capture(self.api.region)
+        paint_buy_rows(bottom, (.127, .329, .530, .731, .932))
+        changed = bottom.copy()
+        changed[:, 520:690] = 180
+        dialog = np.full_like(bottom, 40)
+        settings = {"region": self.api.region, "live": True, "min_change": 8,
+                    "limit_mode": "refreshes", "limit_value": 1, "detailed": False}
+        for score, last, twice, expected in [
+                (5.6, bottom, False, 3), (5.6, bottom, True, 2),
+                (5.6, changed, False, 1), (5.6, dialog, False, 1), (8, bottom, False, 1)]:
+            with self.subTest(score=score, expected=expected), TemporaryDirectory() as directory, patch(
+                    "secret_shop_gui.run_history_dir", return_value=Path(directory)):
+                runner = Runner(settings, lambda _: None, threading.Event(), lambda _: None,
+                                backend=self.backend)
+                runner.shop_still = True
+                runner.pause = Mock()
+                runner.click = Mock()
+                runner.raw = Mock(side_effect=[bottom, bottom, last])
+                missed = TransitionTimeout("refresh-dialog", 2.5, score)
+                runner.wait_for_change = Mock(side_effect=[missed, missed if twice else dialog, changed])
+                if expected == 3:
+                    runner.refresh()
+                    first, retry, confirm = runner.click.call_args_list
+                    self.assertEqual(first, retry)
+                    self.assertNotEqual(first, confirm)
+                    self.assertEqual(runner.counts["refreshes"], 1)
+                else:
+                    with self.assertRaises(TransitionTimeout):
+                        runner.refresh()
+                    self.assertEqual(runner.counts["refreshes"], 0)
+                self.assertEqual(runner.click.call_count, expected)
+
     def test_unchanged_shop_after_confirmation_never_retries_refresh(self):
         from secret_shop_gui import Runner, TransitionTimeout
 

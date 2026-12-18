@@ -639,6 +639,38 @@ class Runner:
                 self.pause(0.5 if self.s["speed"] == "balanced" else 0.3)
                 self.wait_for_shop_still("after-scroll")
 
+    def recheck_missed_refresh(self, before):
+        """Only retry the opener on the same unobstructed, stationary bottom view."""
+        if self.shop_position(before) != "bottom":
+            return None
+        original = self.icon_column(before)
+        previous = before
+        for index in range(2):
+            self.pause(.15)
+            frame = self.raw(f"refresh-recheck-{index}")
+            if (self.shop_position(frame) != "bottom"
+                    or not self.shop_overlay_closed(before, frame)
+                    or self.changed(before, frame) >= min(6.0, self.s["min_change"])
+                    or cv2.mean(cv2.absdiff(original, self.icon_column(frame)))[0] >= 2.5
+                    or (index and self.changed(previous, frame) >= 2.5)):
+                return None
+            previous = frame
+        return frame
+
+    def open_refresh_dialog(self, before, point):
+        self.click(point)
+        try:
+            return before, self.wait_for_change(before, "refresh-dialog")
+        except TransitionTimeout as error:
+            if not self.backend.require_settle or error.strongest >= min(6.0, self.s["min_change"]):
+                raise
+            fresh = self.recheck_missed_refresh(before)
+            if fresh is None:
+                raise
+        self.log("Refresh dialog did not open. Same bottom rows verified, retrying Refresh once")
+        self.click(point)
+        return fresh, self.wait_for_change(fresh, "refresh-dialog")
+
     def refresh(self):
         x, y, w, h = self.s["region"]
         if not self.s["live"]:
@@ -656,9 +688,9 @@ class Runner:
         else:
             self.save_frame("before-refresh", before)
         opening = time.monotonic()
-        self.click((x + round(w*.20), y + round(h*.90)))
-        after = self.wait_for_change(before, "refresh-dialog")
+        before, after = self.open_refresh_dialog(before, (x + round(w*.20), y + round(h*.90)))
         confirming = time.monotonic()
+        self.refresh_confirmation_started = True
         self.click((x + round(w*.58), y + round(h*.65)))
         self.wait_for_change(after, "after-refresh", timeout=3.0, previous_shop=before)
         if self.shop_details:
@@ -780,6 +812,7 @@ class Runner:
                     self.log("Skystone budget reached; final shop reviewed without another refresh")
                     break
                 refresh_started = time.monotonic()
+                self.refresh_confirmation_started = False
                 try:
                     self.checkpoint()
                     self.refresh()
@@ -787,11 +820,16 @@ class Runner:
                 except Cancelled:
                     raise
                 except Exception as err:
-                    self.shop_details[-1]["refresh_outcome"] = "uncertain"
+                    if self.refresh_confirmation_started:
+                        reason = "Refresh outcome uncertain. Check whether the refresh completed."
+                        self.shop_details[-1]["refresh_outcome"] = "uncertain"
+                    else:
+                        reason = ("No refresh confirmation sent. Stop to end without counting a refresh, "
+                                  "or manually complete exactly one refresh before resuming.")
+                        self.shop_details[-1]["refresh_outcome"] = "not_confirmed"
                     self.intervene(
-                        f"Refresh outcome uncertain: {type(err).__name__}: {err}. "
-                        "Check the game manually. Resume ONLY after ensuring the refresh "
-                        "completed and the NEW shop is at its TOP. "
+                        f"{reason} {type(err).__name__}: {err}. "
+                        "Resume ONLY with the NEW shop at its TOP. "
                         "Resume conservatively counts one paid refresh; Stop ends the run.")
                     measured = self.backend.setup_window(self.s["region"], self.check, self.log)
                     if measured != self.s["region"]:

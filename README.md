@@ -185,7 +185,7 @@ Resolve the issue and select **Resume**, or choose **End session**.
 | Setting | What it controls |
 | --- | --- |
 | Match threshold (`0.70`) | How closely an item must match its reference image. Lower values can misidentify offers. Higher values can miss them. |
-| Input delay (`0.35 s`) | How long the app waits after each click. The range is `0.20–10 s`. Windows live tests used `0.35 s`. |
+| Input delay | Minimum wait after each click (`0.20–10 s`). Windows defaults to `0.20 s` and checks for stable transitions during the wait. KDE defaults to `0.35 s`. Saved values take precedence. |
 | Dialog-change score (`8.0`) | How much the screen must change for the app to confirm a Buy or Refresh dialog transition. |
 | Continuous capture (KDE) | Uses a PipeWire stream when enabled and individual Spectacle screenshots when disabled. If KDE prompts you, share the Epic Seven window. |
 

@@ -86,7 +86,8 @@ def scan(capture_frame, region, threshold, output, selected=None, scales=None, i
     x, y, w, h = region
     if frame.shape[:2] != (h, w):
         raise RuntimeError("Captured game bounds changed; stopping")
-    clean_frame = frame.copy() if include_frame else None
+    # Live scans only need the clean frame. Copy pixels only for annotated output.
+    annotated = frame.copy() if output is not None else None
     matching_started = time.perf_counter()
     # On the calibrated PC client the item images occupy a narrow column.
     # Limit template matching to it; this does not change screenshot/dialog
@@ -100,18 +101,20 @@ def scan(capture_frame, region, threshold, output, selected=None, scales=None, i
     match_ms = round((time.perf_counter() - matching_started) * 1000)
     for hit in hits:
         left, top = hit["x"], hit["y"]
-        cv2.rectangle(frame, (left, top), (left + hit["width"], top + hit["height"]), (0, 255, 0), 2)
+        if annotated is not None:
+            cv2.rectangle(annotated, (left, top), (left + hit["width"], top + hit["height"]),
+                          (0, 255, 0), 2)
         hit["desktop_x"] = left + x
         hit["desktop_y"] = top + y
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        if not write_image(output, frame):
+        if not write_image(output, annotated):
             raise RuntimeError(f"Cannot write {output}")
     result = {"hits": hits, "diagnostics": diagnostics,
               "output": str(output) if output is not None else None,
               "capture_ms": capture_ms, "match_ms": match_ms}
     if include_frame:
-        result["frame"] = clean_frame
+        result["frame"] = frame
     return result
 
 

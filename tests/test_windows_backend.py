@@ -17,6 +17,13 @@ except ModuleNotFoundError:
     np = None
 
 
+def paint_buy_rows(frame, centers):
+    h, w = frame.shape[:2]
+    for center in centers:
+        frame[round(h*(center-.03)):round(h*(center+.03)),
+              round(w*.83):round(w*.97)] = (20, 70, 10)
+
+
 class FakeDesktop:
     region = (-1280, 20, 1280, 720)
     owner = (100, 200)
@@ -130,6 +137,55 @@ class WindowsBackendTest(unittest.TestCase):
             self.assertEqual([event["item"] for event in runner.shop_events], ["covenant"])
             self.assertTrue((runner.folder / "cycle-0001-top-pass-0.png").is_file())
             self.assertEqual(self.api.events, [])
+
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows GDI")
+    def test_native_capture_returns_independent_bgr_frames(self):
+        with windows_backend.Win32().region_capture((0, 0, 64, 48)) as grab:
+            first = grab()
+            second = grab()
+        self.assertEqual(first.shape, (48, 64, 3))
+        self.assertEqual(first.dtype, np.uint8)
+        self.assertFalse(np.shares_memory(first, second))
+
+    def test_capture_session_reuses_buffer_and_falls_back_on_blank(self):
+        frame = self.api.capture(self.api.region)
+        grab = Mock(side_effect=[frame, frame, np.zeros_like(frame)])
+        self.api.region_capture = Mock(return_value=nullcontext(grab))
+        with patch.object(self.api, "capture", wraps=self.api.capture) as fallback:
+            with self.backend._capture_session():
+                region = self.setup_game()
+                self.setup_game()
+                self.api.region_capture.assert_called_once_with(region)
+                fallback.assert_not_called()
+                np.testing.assert_array_equal(self.backend.capture_frame(region), frame)
+                self.backend.capture_frame(region)
+                self.assertEqual(fallback.call_count, 2)
+                self.assertEqual(grab.call_count, 3)
+        self.assertIsNone(self.backend._grab)
+
+    def test_capture_failure_uses_guarded_fallback(self):
+        self.api.region_capture = Mock(return_value=nullcontext(Mock(side_effect=RuntimeError("BitBlt"))))
+        with self.backend._capture_session(), patch.object(
+                self.api, "capture", wraps=self.api.capture) as fallback:
+            self.setup_game()
+            fallback.assert_called_once_with(self.api.region)
+            self.api.blank = True
+            with self.assertRaisesRegex(RuntimeError, "blank"):
+                self.backend.capture_frame(self.api.region)
+
+    def test_focus_loss_during_native_capture_never_uses_fallback(self):
+        frame = self.api.capture(self.api.region)
+
+        def grab():
+            self.api.active = False
+            return frame
+
+        self.api.region_capture = Mock(return_value=nullcontext(grab))
+        with self.backend._capture_session(), patch.object(self.api, "capture") as fallback:
+            with self.assertRaisesRegex(RuntimeError, "foreground"):
+                self.setup_game()
+            fallback.assert_not_called()
+        self.assertIsNone(self.backend._grab)
 
     def test_focus_denied_stops_before_capture_or_input(self):
         self.api.active = False
@@ -334,8 +390,8 @@ class WindowsBackendTest(unittest.TestCase):
     def test_scroll_settle_samples_during_delay_and_checks_late_motion(self):
         from secret_shop_gui import Runner
 
-        still = np.full((60, 100, 3), 100, dtype=np.uint8)
-        moved = np.full_like(still, 130)
+        still = np.random.default_rng(42).integers(0, 256, (60, 100, 3), dtype=np.uint8)
+        moved = np.roll(still, -20, axis=0)
         clock = [0.0]
 
         def advance(seconds):
@@ -348,12 +404,177 @@ class WindowsBackendTest(unittest.TestCase):
                             lambda _: None, threading.Event(), lambda _: None,
                             backend=self.backend)
             runner.pause = advance
-            runner.raw = Mock(side_effect=[still] * 5 + [moved] * 3)
+            # An ignored drag can leave a perfectly still top view well past the delay.
+            runner.raw = Mock(side_effect=[still] * 9 + [moved] * 3)
             with patch.object(self.backend, "drag"):
                 runner.scroll(True)
-            self.assertAlmostEqual(clock[0], .7)
-            self.assertEqual(runner.raw.call_count, 8)
+            self.assertEqual(runner.raw.call_count, 12)
             self.assertTrue(runner.shop_still)
+
+            for distance in (0, -4, 20):
+                with self.subTest(distance=distance), patch.object(self.backend, "drag"):
+                    runner.raw = Mock(side_effect=[still] + [np.roll(still, distance, axis=0)] * 50)
+                    with self.assertRaisesRegex(RuntimeError, "after-scroll"):
+                        runner.scroll(True)
+                    self.assertFalse(runner.shop_still)
+
+    def test_ready_shop_reuses_one_frame_and_rechecks_without_another_click(self):
+        from secret_shop_gui import Runner
+
+        settings = {"region": self.api.region, "items": {"friendship"}, "live": True,
+                    "threshold": .9, "scales": (1.5,), "delay": .20, "detailed": False,
+                    "min_change": 8, "limit_mode": "refreshes", "limit_value": 1}
+        before = self.api.capture(self.api.region)
+        dialog = np.full_like(before, 40)
+        shop = before.copy()
+        shop[:, 520:690] = 125
+        paint_buy_rows(shop, (.229, .430, .631, .832))
+        stale = before.copy()
+        stale[:, 520:690] = 90
+        paint_buy_rows(stale, (.127, .329, .530, .731, .932))
+        clock = [0.0]
+        clicks = []
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        def click(point, check):
+            clicks.append(clock[0])
+
+        with TemporaryDirectory() as directory, patch(
+                "secret_shop_gui.run_history_dir", return_value=Path(directory)), patch(
+                "secret_shop_gui.time.monotonic", side_effect=lambda: clock[0]), patch.object(
+                self.backend, "click", side_effect=click), patch.object(
+                self.backend, "capture_frame", side_effect=[
+                    before, dialog, dialog, dialog, stale, stale, stale,
+                    shop, shop, shop, shop]) as capture:
+            runner = Runner(settings, lambda _: None, threading.Event(), lambda _: None,
+                            backend=self.backend)
+            runner.pause = advance
+            runner.shop_still = True
+            runner.shop_details.append({})
+            runner.icon_column = Mock(wraps=runner.icon_column)
+            runner.refresh()
+            self.assertEqual(runner.icon_column.call_count, 4)  # Original and three top frames.
+            timings = runner.shop_details[-1]["refresh_timing_ms"]
+            self.assertEqual(timings, {"prepare": 0, "open_dialog": 200, "confirm_to_shop": 470})
+            self.assertTrue(runner.shop_still)
+            self.assertEqual(capture.call_count, 10)
+            self.assertEqual(runner.counts["refreshes"], 1)
+            self.assertEqual(len(clicks), 2)
+            self.assertGreaterEqual(clicks[1] - clicks[0], settings["delay"])
+            self.assertLess(clicks[1] - clicks[0], .30)
+            runner.shop_half("top")
+            self.assertEqual(capture.call_count, 11)
+            self.assertEqual(runner.frames_captured, 11)
+            self.assertEqual(len(clicks), 2)
+
+    def test_recognizes_bottom_when_item_art_changes_during_drag(self):
+        from secret_shop_gui import Runner
+
+        for w, h in ((1192, 670), (1280, 720)):
+            with self.subTest(width=w):
+                top = np.zeros((h, w, 3), dtype=np.uint8)
+                bottom = top.copy()
+                paint_buy_rows(top, (.229, .430, .631, .832))
+                paint_buy_rows(bottom, (.127, .329, .530, .731, .932))
+                self.assertEqual(Runner.shop_position(top), "top")
+                self.assertEqual(Runner.shop_position(bottom), "bottom")
+                self.assertFalse(Runner.scrolled_down(top, bottom))
+                with TemporaryDirectory() as directory, patch(
+                        "secret_shop_gui.run_history_dir", return_value=Path(directory)):
+                    runner = Runner({"region": (0, 0, w, h), "live": True},
+                                    lambda _: None, threading.Event(), lambda _: None,
+                                    backend=self.backend)
+                    runner.raw = Mock(return_value=bottom)
+                    runner.pause = Mock()
+                    runner.wait_for_shop_still("after-scroll", before_drag=top)
+                    self.assertTrue(runner.shop_still)
+
+    def test_vanishing_friendship_offer_restarts_top_scan_before_input(self):
+        from secret_shop_gui import Runner
+
+        settings = {"region": self.api.region, "live": True, "items": {"friendship"},
+                    "threshold": .9, "scales": (1.5,), "detailed": False}
+        old = self.api.capture(self.api.region)
+        icon = prepared_template("fb.png", 1.5)
+        height, width = icon.shape[:2]
+        old[454:454+height, 552:552+width] = icon
+        new = self.api.capture(self.api.region)
+        with TemporaryDirectory() as directory, patch(
+                "secret_shop_gui.run_history_dir", return_value=Path(directory)), patch.object(
+                self.backend, "capture_frame", return_value=new) as capture:
+            runner = Runner(settings, lambda _: None, threading.Event(), lambda _: None,
+                            backend=self.backend)
+            runner.pause = Mock()
+            runner.latest_frame = old
+            runner.shop_still = True
+            runner.shop_half("top")
+            self.assertEqual(capture.call_count, 5)
+            self.assertEqual(self.api.events, [])
+            self.assertEqual(runner.shop_events, [])
+
+    def test_missed_refresh_retries_only_the_opener_on_unchanged_bottom(self):
+        from secret_shop_gui import Runner, TransitionTimeout
+
+        bottom = self.api.capture(self.api.region)
+        paint_buy_rows(bottom, (.127, .329, .530, .731, .932))
+        changed = bottom.copy()
+        changed[:, 520:690] = 180
+        dialog = np.full_like(bottom, 40)
+        settings = {"region": self.api.region, "live": True, "min_change": 8,
+                    "limit_mode": "refreshes", "limit_value": 1, "detailed": False}
+        for score, last, twice, expected in [
+                (5.6, bottom, False, 3), (5.6, bottom, True, 2),
+                (5.6, changed, False, 1), (5.6, dialog, False, 1), (8, bottom, False, 1)]:
+            with self.subTest(score=score, expected=expected), TemporaryDirectory() as directory, patch(
+                    "secret_shop_gui.run_history_dir", return_value=Path(directory)):
+                runner = Runner(settings, lambda _: None, threading.Event(), lambda _: None,
+                                backend=self.backend)
+                runner.shop_still = True
+                runner.pause = Mock()
+                runner.click = Mock()
+                runner.raw = Mock(side_effect=[bottom, bottom, last])
+                missed = TransitionTimeout("refresh-dialog", 2.5, score)
+                runner.wait_for_change = Mock(side_effect=[missed, missed if twice else dialog, changed])
+                if expected == 3:
+                    runner.refresh()
+                    first, retry, confirm = runner.click.call_args_list
+                    self.assertEqual(first, retry)
+                    self.assertNotEqual(first, confirm)
+                    self.assertEqual(runner.counts["refreshes"], 1)
+                else:
+                    with self.assertRaises(TransitionTimeout):
+                        runner.refresh()
+                    self.assertEqual(runner.counts["refreshes"], 0)
+                self.assertEqual(runner.click.call_count, expected)
+
+    def test_unchanged_shop_after_confirmation_never_retries_refresh(self):
+        from secret_shop_gui import Runner, TransitionTimeout
+
+        shop = np.full((60, 100, 3), 100, dtype=np.uint8)
+        dialog = np.full_like(shop, 40)
+        settings = {"region": (0, 0, 100, 60), "live": True, "delay": .20, "min_change": 8,
+                    "limit_mode": "refreshes", "limit_value": 1, "detailed": False}
+        clock = [0.0]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with TemporaryDirectory() as directory, patch(
+                "secret_shop_gui.run_history_dir", return_value=Path(directory)), patch(
+                "secret_shop_gui.time.monotonic", side_effect=lambda: clock[0]), patch.object(
+                self.backend, "click") as click:
+            runner = Runner(settings, lambda _: None, threading.Event(), lambda _: None,
+                            backend=self.backend)
+            runner.pause = advance
+            runner.shop_still = True
+            runner.raw = Mock(side_effect=[shop] + [dialog] * 3 + [shop] * 60)
+            with self.assertRaisesRegex(TransitionTimeout, "after-refresh"):
+                runner.refresh()
+            self.assertEqual(click.call_count, 2)
+            self.assertFalse(runner.shop_still)
+            self.assertEqual(runner.counts["refreshes"], 0)
 
     def test_missed_second_buy_recovers_once_without_replaying_first_purchase(self):
         from secret_shop_gui import Runner
@@ -447,7 +668,8 @@ class WindowsBackendTest(unittest.TestCase):
             runner.shop_still = True
             runner.pause = Mock()
             runner.raw = Mock(return_value=frame)
-            runner.wait_for_shop_still = Mock()
+            settled = frame.copy()
+            runner.wait_for_shop_still = Mock(return_value=settled)
             runner.wait_for_change = Mock(return_value=frame)
             with patch.object(self.backend, "click"):
                 runner.refresh()
@@ -456,7 +678,9 @@ class WindowsBackendTest(unittest.TestCase):
                 runner.refresh()
 
         runner.wait_for_shop_still.assert_called_once_with("before-refresh")
-        self.assertEqual(runner.raw.call_count, 2)
+        runner.raw.assert_called_once_with("before-refresh")
+        self.assertIs(runner.wait_for_change.call_args_list[0].args[0], frame)
+        self.assertIs(runner.wait_for_change.call_args_list[2].args[0], settled)
         self.assertEqual(runner.counts["refreshes"], 2)
 
     def test_refresh_waits_for_stable_dialog_and_reopened_shop(self):
@@ -468,6 +692,7 @@ class WindowsBackendTest(unittest.TestCase):
         reopening = np.full_like(before, 65)
         shop = before.copy()
         shop[25:45, 40:70] = 160
+        paint_buy_rows(shop, (.229, .430, .631, .832))
         with TemporaryDirectory() as directory, patch(
                 "secret_shop_gui.run_history_dir", return_value=Path(directory)):
             runner = Runner({"region": (0, 0, 100, 60), "live": True,
@@ -475,7 +700,7 @@ class WindowsBackendTest(unittest.TestCase):
                             lambda _: None, threading.Event(), lambda _: None,
                             backend=self.backend)
             runner.save_frame = Mock()
-            runner.wait_for_shop_still = Mock()
+            runner.wait_for_shop_still = Mock(return_value=None)
             runner.pause = Mock()
             runner.latest_frame = dialog  # A stale frame must not become the baseline.
             runner.raw = Mock(side_effect=[

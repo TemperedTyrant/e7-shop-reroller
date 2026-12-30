@@ -101,6 +101,7 @@ class Runner:
         self.cycle_id = 0
         self.latest_frame = None
         self.shop_still = False
+        self.input_ready_at = 0.0
         self.shops_reviewed = 0
         self.stream = None
         self.pause_requested = threading.Event()
@@ -197,6 +198,9 @@ class Runner:
 
     def verify_sold(self, before, target, item, phase, timeout=2.5):
         """Require both the row counter to change and Buy to become disabled."""
+        # A disabled label during the confirmation animation is not a sale.
+        if self.backend.require_settle:
+            self.pause(max(0.0, self.input_ready_at - time.monotonic()))
         reference = self.counter_region(before, target)
         deadline = time.monotonic() + timeout
         best_change = 0.0
@@ -234,13 +238,16 @@ class Runner:
                 self.backend.click(point, self.check)
             finally:
                 self.timings["cursor"] += time.perf_counter() - started
-            self.pause(self.s["delay"])
+            delay = self.s["delay"]
+            self.input_ready_at = time.monotonic() + delay
+            # Collect the first two Windows samples during the configured delay.
+            self.pause(max(0.0, delay - .12) if self.backend.require_settle else delay)
 
-    def screen(self, name):
+    def screen(self, name, settled_frame=None):
         self.check()
-        if self.stream is not None:
+        if self.stream is not None or settled_frame is not None:
             start = time.perf_counter()
-            frame = self.stream.frame()
+            frame = settled_frame if settled_frame is not None else self.stream.frame()
             capture_ms = round((time.perf_counter() - start) * 1000)
             x, y, w, h = self.s["region"]
             start = time.perf_counter()
@@ -255,9 +262,10 @@ class Runner:
                       "capture_ms": capture_ms,
                       "match_ms": round((time.perf_counter()-start)*1000)}
             self.latest_frame = frame
-            self.timings["capture"] += capture_ms / 1000
+            if settled_frame is None:
+                self.timings["capture"] += capture_ms / 1000
+                self.frames_captured += 1
             self.timings["matching"] += result["match_ms"] / 1000
-            self.frames_captured += 1
             self.log(f"Timing {name}: capture={capture_ms}ms, matching={result['match_ms']}ms")
             return result
         path = self.folder / f"cycle-{self.cycle_id:04d}-{name}.png" if self.s["detailed"] else None
@@ -294,11 +302,56 @@ class Runner:
         roi = (slice(round(h * .35), round(h * .80)),
                slice(round(w * .30), round(w * .75)))
         diff = cv2.absdiff(before[roi], after[roi])
-        return float(cv2.mean(diff)[0] + cv2.mean(diff)[1] + cv2.mean(diff)[2]) / 3
+        return sum(cv2.mean(diff)[:3]) / 3
 
-    def wait_for_change(self, before, label, timeout=2.5, accept_frame=None):
+    @staticmethod
+    def icon_column(frame):
+        h, w = frame.shape[:2]
+        column = frame[round(h*.10):round(h*.91), round(w*.39):round(w*.56)]
+        return cv2.cvtColor(column, cv2.COLOR_BGR2GRAY)
+
+    @staticmethod
+    def shop_position(frame):
+        """Identify the top and bottom views from the alternating Buy/price bands."""
+        h, w = frame.shape[:2]
+        # Both views have the same row spacing, offset by half a row. Ignore
+        # text and allow dimmed buttons on already purchased offers.
+        def buy_band(center):
+            band = frame[round(h*(center-.018)):round(h*(center+.018)),
+                         round(w*.90):round(w*.96)]
+            blue, green, red = cv2.split(band)
+            mask = (cv2.subtract(green, red) >= 10) & (cv2.subtract(green, blue) >= 4)
+            return np.mean(mask) > .12
+
+        top = sum(buy_band(y) for y in (.229, .430, .631, .832))
+        bottom = sum(buy_band(y) for y in (.127, .329, .530, .731, .932))
+        if top >= 3 and bottom == 0:
+            return "top"
+        if bottom >= 4 and top == 0:
+            return "bottom"
+        return None
+
+    @staticmethod
+    def scrolled_down(before, after):
+        """Track a strip of item art and text upwards by at least one row."""
+        h, w = before.shape[:2]
+        left, right = round(w*.43), round(w*.68)
+        top = round(h*.60)
+        strip = before[top:round(h*.79), left:right]
+        search_top = round(h*.08)
+        search = after[search_top:round(h*.80), left:right]
+        if cv2.meanStdDev(strip)[1].max() < 5:
+            return False
+        scores = cv2.matchTemplate(search, strip, cv2.TM_CCOEFF_NORMED)
+        _, score, _, location = cv2.minMaxLoc(scores)
+        return score >= .75 and top - (search_top + location[1]) >= round(h*.20)
+
+    def wait_for_change(self, before, label, timeout=2.5, previous_shop=None):
         """Wait for visual evidence of the transition before sending the next input."""
-        deadline = time.monotonic() + timeout
+        deadline = max(time.monotonic(), self.input_ready_at) + timeout
+        reopening = self.backend.require_settle and label == "after-refresh"
+        old_column = self.icon_column(previous_shop) if reopening else None
+        previous_column = None
         strongest = 0.0
         previous = None
         stable = 0
@@ -308,19 +361,33 @@ class Runner:
             after = self.raw(label)
             score = self.changed(before, after)
             strongest = max(strongest, score)
-            if score >= self.s["min_change"] and (accept_frame is None or accept_frame(after)):
-                stable = stable + 1 if previous is not None and self.changed(previous, after) < 2.5 else 1
+            accepted = score >= self.s["min_change"]
+            column = None
+            if accepted and reopening:
+                # A dismissed dialog can reveal the old list during network lag.
+                accepted = self.shop_overlay_closed(previous_shop, after) and self.shop_position(after) == "top"
+                if accepted:
+                    column = self.icon_column(after)
+                    accepted = cv2.mean(cv2.absdiff(old_column, column))[0] >= 2.5
+            if accepted:
+                still = previous is not None and self.changed(previous, after) < 2.5
+                if still and reopening:
+                    still = cv2.mean(cv2.absdiff(previous_column, column))[0] < 2.5
+                previous_column = column
+                stable = stable + 1 if still else 1
                 previous = after
-                if stable >= required:
+                if stable >= required and time.monotonic() >= self.input_ready_at:
+                    self.shop_still = reopening
                     self.log(f"{label}: screen-change score={score:.1f}")
                     return after
             else:
                 previous, stable = None, 0
             if time.monotonic() >= deadline:
                 raise TransitionTimeout(label, timeout, strongest)
-            self.pause(.12 if self.backend.require_settle else .06)
+            # Keep quick dialog checks responsive. Back off during shop loading.
+            self.pause(.09 if reopening and stable == 0 else .06)
 
-    def wait_for_shop_still(self, phase, timeout=1.5, minimum_wait=0.0):
+    def wait_for_shop_still(self, phase, timeout=1.5, minimum_wait=0.0, before_drag=None):
         """Let item rows settle after refresh/drag before trusting matching.
 
         Fast capture can return a frame while the shop's list is still
@@ -328,24 +395,28 @@ class Runner:
         """
         if self.stream is None and not self.backend.require_settle:
             return
-        _, _, w, h = self.s["region"]
-        ys = slice(round(h*.10), round(h*.91))
-        xs = slice(round(w*.39), round(w*.56))
         self.shop_still = False
         not_before = time.monotonic() + minimum_wait
-        previous = cv2.cvtColor(self.raw(f"{phase}-settle-0")[ys, xs], cv2.COLOR_BGR2GRAY)
+        previous = self.icon_column(self.raw(f"{phase}-settle-0"))
         deadline = not_before + timeout
         stable = 0
         while time.monotonic() < deadline:
-            self.pause(.10)
-            current = cv2.cvtColor(self.raw(f"{phase}-settle")[ys, xs], cv2.COLOR_BGR2GRAY)
-            motion = float(np.mean(cv2.absdiff(previous, current)))
+            self.pause(.06 if self.backend.require_settle else .10)
+            frame = self.raw(f"{phase}-settle")
+            current = self.icon_column(frame)
+            motion = cv2.mean(cv2.absdiff(previous, current))[0]
             stable = stable + 1 if motion < 2.5 else 0
-            if stable >= 2 and time.monotonic() >= not_before:
-                self.shop_still = True
-                return
             previous = current
-        reason = f"{phase}: item column did not settle within {timeout:.1f}s"
+            if stable >= 2 and time.monotonic() >= not_before:
+                if before_drag is not None:
+                    position = self.shop_position(frame)
+                    if position == "top":
+                        continue
+                    if position is None and not self.scrolled_down(before_drag, frame):
+                        continue
+                self.shop_still = True
+                return frame
+        reason = f"{phase}: could not verify a settled item list within {timeout:.1f}s"
         if self.backend.require_settle:
             raise RuntimeError(reason)
         self.log(f"{reason}; retrying scan rather than assuming no items")
@@ -459,28 +530,42 @@ class Runner:
         return True
 
     def shop_half(self, name):
+        # A refresh animation can briefly reveal offers from the previous shop.
+        # Resolve conflicting scans before sending any input for this half.
+        for attempt in range(3):
+            if self.scan_shop_half(name):
+                return
+            if attempt < 2:
+                self.log(f"{name}: offers changed during verification; rescanning")
+                self.wait_for_shop_still(f"{name}-rescan")
+        raise RuntimeError(f"{name}: offers did not stabilize across repeated scans")
+
+    def scan_shop_half(self, name):
         x, y, w, h = self.s["region"]
         self.check()
-        result = self.screen(f"{name}-pass-0")
+        # Consume only a freshly settled frame. Every recheck captures again.
+        settled = self.latest_frame if self.backend.require_settle and self.shop_still else None
+        result = self.screen(f"{name}-pass-0", settled_frame=settled)
+        recheck_delay = .06 if settled is not None else .15
         candidates = [hit for hit in result["hits"]
                       if .40*w < hit["x"] < .54*w and .05*h < hit["y"] < .90*h]
         self.log(f"{name} pass 0: {json.dumps(candidates)}")
         if not candidates:
             if self.stream is None and not self.backend.require_settle:
-                return
+                return True
             # One cheap delayed retry protects against a fleeting animation
             # frame, especially immediately after refresh/scroll transitions.
-            self.pause(.15)
+            self.pause(recheck_delay)
             result = self.screen(f"{name}-empty-recheck")
             candidates = [hit for hit in result["hits"]
                           if .40*w < hit["x"] < .54*w and .05*h < hit["y"] < .90*h]
             self.log(f"{name} empty recheck: {json.dumps(candidates)}")
             if not candidates:
-                return
+                return True
 
         # Confirm the whole set in a single second screenshot. Keep the
         # visible row coordinates, then visit the Buy buttons one by one.
-        self.pause(0.15)
+        self.pause(recheck_delay)
         verified = self.screen(f"{name}-batch-recheck")
         targets = []
         for hit in sorted(candidates, key=lambda v: v["desktop_y"]):
@@ -488,12 +573,19 @@ class Runner:
                           and abs(v["desktop_y"] - hit["desktop_y"]) <= 15
                           and .40*w < v["x"] < .54*w), None)
             if match is None:
+                if self.backend.require_settle:
+                    return False
                 self.shop_events.append({"phase": name, "item": hit["item"],
                                          "confidence": hit["confidence"],
                                          "outcome": "unverified_detection"})
                 self.log(f"{name}: {hit['item']} not stable on batch recheck; skipping unverified row")
                 continue
             targets.append(match)
+        if self.backend.require_settle:
+            visible = [v for v in verified["hits"]
+                       if .40*w < v["x"] < .54*w and .05*h < v["y"] < .90*h]
+            if len(visible) != len(targets):
+                return False
         self.log(f"{name}: {len(targets)} verified item(s) queued")
 
         for index, hit in enumerate(targets):
@@ -523,6 +615,7 @@ class Runner:
             if purchased and index + 1 < len(targets):
                 # The sold counter can update before the client accepts another click.
                 self.pause(.35)
+        return True
 
     def scroll(self, downward):
         x, y, w, h = self.s["region"]
@@ -532,6 +625,7 @@ class Runner:
         if self.s["live"]:
             self.check()
             self.shop_still = False
+            before_drag = self.raw("before-scroll") if downward and self.backend.require_settle else None
             started = time.perf_counter()
             try:
                 start, end = (low, high) if downward else (high, low)
@@ -539,12 +633,43 @@ class Runner:
             finally:
                 self.timings["scroll"] += time.perf_counter() - started
             if self.backend.require_settle:
-                # Sample while the post-drag delay elapses. The final samples
-                # must still show a settled list after the full delay.
-                self.wait_for_shop_still("after-scroll", minimum_wait=max(.5, self.s["delay"]))
+                self.wait_for_shop_still("after-scroll", minimum_wait=self.s["delay"],
+                                         before_drag=before_drag)
             else:
                 self.pause(0.5 if self.s["speed"] == "balanced" else 0.3)
                 self.wait_for_shop_still("after-scroll")
+
+    def recheck_missed_refresh(self, before):
+        """Only retry the opener on the same unobstructed, stationary bottom view."""
+        if self.shop_position(before) != "bottom":
+            return None
+        original = self.icon_column(before)
+        previous = before
+        for index in range(2):
+            self.pause(.15)
+            frame = self.raw(f"refresh-recheck-{index}")
+            if (self.shop_position(frame) != "bottom"
+                    or not self.shop_overlay_closed(before, frame)
+                    or self.changed(before, frame) >= min(6.0, self.s["min_change"])
+                    or cv2.mean(cv2.absdiff(original, self.icon_column(frame)))[0] >= 2.5
+                    or (index and self.changed(previous, frame) >= 2.5)):
+                return None
+            previous = frame
+        return frame
+
+    def open_refresh_dialog(self, before, point):
+        self.click(point)
+        try:
+            return before, self.wait_for_change(before, "refresh-dialog")
+        except TransitionTimeout as error:
+            if not self.backend.require_settle or error.strongest >= min(6.0, self.s["min_change"]):
+                raise
+            fresh = self.recheck_missed_refresh(before)
+            if fresh is None:
+                raise
+        self.log("Refresh dialog did not open. Same bottom rows verified, retrying Refresh once")
+        self.click(point)
+        return fresh, self.wait_for_change(fresh, "refresh-dialog")
 
     def refresh(self):
         x, y, w, h = self.s["region"]
@@ -553,23 +678,27 @@ class Runner:
             return
         if not can_refresh(self.counts["refreshes"], self.s["limit_mode"], self.s["limit_value"]):
             raise Cancelled("Skystone limit reached before refreshing")
+        started = time.monotonic()
         before = self.latest_frame
         if self.backend.require_settle:
-            if not self.shop_still:
-                self.wait_for_shop_still("before-refresh")
+            # Only a settle check performed here can supply the fresh baseline.
+            before = None if self.shop_still else self.wait_for_shop_still("before-refresh")
+        if before is None:
             before = self.raw("before-refresh")
-        elif before is None:
-            before = self.raw("before-refresh")
-        self.save_frame("before-refresh", before)
-        self.click((x + round(w*.20), y + round(h*.90)))
-        after = self.wait_for_change(before, "refresh-dialog")
+        else:
+            self.save_frame("before-refresh", before)
+        opening = time.monotonic()
+        before, after = self.open_refresh_dialog(before, (x + round(w*.20), y + round(h*.90)))
+        confirming = time.monotonic()
+        self.refresh_confirmation_started = True
         self.click((x + round(w*.58), y + round(h*.65)))
-        # Compare the shop behind the dialog with the pre-refresh shop. On
-        # Windows a fast screenshot can see the dismiss animation first.
-        accept_frame = None
-        if self.backend.require_settle:
-            accept_frame = lambda frame: self.shop_overlay_closed(before, frame)
-        self.wait_for_change(after, "after-refresh", timeout=3.0, accept_frame=accept_frame)
+        self.wait_for_change(after, "after-refresh", timeout=3.0, previous_shop=before)
+        if self.shop_details:
+            self.shop_details[-1]["refresh_timing_ms"] = {
+                "prepare": round((opening - started) * 1000),
+                "open_dialog": round((confirming - opening) * 1000),
+                "confirm_to_shop": round((time.monotonic() - confirming) * 1000),
+            }
         self.counts["refreshes"] += 1
         self.publish_stats()
 
@@ -636,7 +765,8 @@ class Runner:
                     self.checkpoint()
                     try:
                         if self.cycle_id > 1:
-                            self.wait_for_shop_still("after-refresh")
+                            if not self.shop_still:
+                                self.wait_for_shop_still("after-refresh")
                         elif self.backend.require_settle:
                             self.wait_for_shop_still("before-first-scan")
                         self.shop_half("top")
@@ -682,6 +812,7 @@ class Runner:
                     self.log("Skystone budget reached; final shop reviewed without another refresh")
                     break
                 refresh_started = time.monotonic()
+                self.refresh_confirmation_started = False
                 try:
                     self.checkpoint()
                     self.refresh()
@@ -689,11 +820,16 @@ class Runner:
                 except Cancelled:
                     raise
                 except Exception as err:
-                    self.shop_details[-1]["refresh_outcome"] = "uncertain"
+                    if self.refresh_confirmation_started:
+                        reason = "Refresh outcome uncertain. Check whether the refresh completed."
+                        self.shop_details[-1]["refresh_outcome"] = "uncertain"
+                    else:
+                        reason = ("No refresh confirmation sent. Stop to end without counting a refresh, "
+                                  "or manually complete exactly one refresh before resuming.")
+                        self.shop_details[-1]["refresh_outcome"] = "not_confirmed"
                     self.intervene(
-                        f"Refresh outcome uncertain: {type(err).__name__}: {err}. "
-                        "Check the game manually. Resume ONLY after ensuring the refresh "
-                        "completed and the NEW shop is at its TOP. "
+                        f"{reason} {type(err).__name__}: {err}. "
+                        "Resume ONLY with the NEW shop at its TOP. "
                         "Resume conservatively counts one paid refresh; Stop ends the run.")
                     measured = self.backend.setup_window(self.s["region"], self.check, self.log)
                     if measured != self.s["region"]:
@@ -771,7 +907,8 @@ class App:
         self.activity_log_error = False
         self.region = [tk.StringVar(value=v) for v in ("100", "50", "1280", "720")]
         self.threshold = tk.StringVar(value="0.70")
-        self.delay = tk.StringVar(value="0.35")
+        self.default_delay = "0.20" if self.backend.require_settle else "0.35"
+        self.delay = tk.StringVar(value=self.default_delay)
         self.change = tk.StringVar(value="8.0")
         self.continuous = tk.BooleanVar(value=False)
         self.max_refreshes = tk.StringVar(value="10")
@@ -861,7 +998,7 @@ class App:
              "Lower values may detect more items but risk false positives. "
              "Higher values may miss items.\n\nDefault: 0.70."),
             ("Input delay (seconds)", self.delay,
-             "Time the app waits after each mouse click.\n\n"
+             "Minimum time before the next action after each click.\n\n"
              "Lower is faster but may outpace game animations.\n\n"
              "Allowed: 0.20–10 seconds. 0.20 has been tested successfully."),
             ("Dialog-change score", self.change,
@@ -1285,7 +1422,7 @@ class App:
             self._settings_save_job = None
         for variable, value in zip(self.region, ("100", "50", "1280", "720")):
             variable.set(value)
-        for variable, value in ((self.threshold, "0.70"), (self.delay, "0.35"),
+        for variable, value in ((self.threshold, "0.70"), (self.delay, self.default_delay),
                                 (self.change, "8.0"), (self.max_refreshes, "10"),
                                 (self.skystone_cap, "30"), (self.limit_mode, "refreshes")):
             variable.set(value)

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.0 — Unreleased
+
+- Windows retries a missed Refresh click once after verifying the same bottom
+  rows twice. Paid confirmation clicks are never retried.
+
+- Windows captures the measured game area in a reusable buffer and switches
+  back to standard capture if needed. Refresh checks reuse the last frame
+  from a fresh settle check after purchases. Run summaries now break down
+  time spent preparing, opening the refresh dialog and loading the next shop.
+
+- Windows now checks for stable dialogs during the input delay, verifies list
+  movement after faster drags, and reuses settled frames for shop scans.
+- Wait for the top rows after a refresh and rescan changing offers before
+  scrolling. Recognize the bottom view even when the item artwork changes.
+- New Windows settings default to a 0.20 second input delay. Existing saved
+  delays are respected. Live scans avoid copying frames for unused annotations.
+
 ## 1.3.1 — 2026-12-17
 
 - Added a short delay between consecutive purchases in the same shop view.

@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.4.0 — Unreleased
+## 1.4.0 — 2026-12-31
 
 - Windows retries a missed Refresh click once after verifying the same bottom
   rows twice. Paid confirmation clicks are never retried.
